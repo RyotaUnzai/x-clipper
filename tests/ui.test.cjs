@@ -89,13 +89,15 @@ test('the settings page opens an editor instead of embedding narrow textareas', 
 	await h.widgets.find(w => w.label === 'Open template editor').click(); assert.equal(calls, 1);
 });
 
-test('live preview uses the latest draft, supports source mode and switches samples without saving', async () => {
+test('live preview uses one shared orientation sample and supports source mode without saving', async () => {
 	const h = harness(), plugin = new h.Plugin(), container = new h.Element();
 	const editor = new h.TemplateEditor(h.app, plugin, container, () => {}); editor.load(); await editor.refreshPreview();
-	assert(h.renderCalls.at(-1).markdown.includes('Image preview')); assert(!h.renderCalls.at(-1).markdown.includes('![['));
+	assert(h.renderCalls.at(-1).markdown.includes('Landscape preview'));
+	assert(h.renderCalls.at(-1).markdown.includes('Portrait preview')); assert(!h.renderCalls.at(-1).markdown.includes('![['));
+	assert.equal(h.widgets.filter(w => w.kind === 'dropdown').length, 1);
+	assert(!h.widgets.some(w => w.selectEl?.attributes['aria-label'] === 'Preview sample'));
 	await h.widgets.find(w => w.setting === 'Markdown body').input('# New title\n{{post_text}}'); await editor.refreshPreview();
 	assert(h.renderCalls.at(-1).markdown.includes('# New title')); assert.equal(plugin.settings.templateMode, 'default');
-	await h.widgets.find(w => w.selectEl?.attributes['aria-label'] === 'Preview sample').input('text'); await editor.refreshPreview();
 	await h.widgets.find(w => w.selectEl?.attributes['aria-label'] === 'Preview display mode').input('source'); await editor.refreshPreview();
 	const descendants = node => [node, ...node.children.flatMap(descendants)];
 	assert(descendants(container).some(node => node.tag === 'pre' && node.text.startsWith('---\n')));

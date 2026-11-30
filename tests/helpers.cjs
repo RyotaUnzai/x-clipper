@@ -6,7 +6,7 @@ const esbuild = require('esbuild');
 // production uses Obsidian's own YAML functions and adds no YAML dependency.
 const yaml = require(require.resolve('js-yaml', { paths: [path.dirname(require.resolve('eslint/package.json'))] }));
 const bundle = esbuild.buildSync({
-	stdin: { contents: 'export * from "./src/constants"; export * from "./src/post-source"; export * from "./src/media"; export * from "./src/note-template"; export * from "./src/template-editor"; export { default as Plugin } from "./src/main"; export { ClipPostModal } from "./src/modal"; export { XClipperSettingTab } from "./src/settings-tab";', resolveDir: path.resolve(__dirname, '..') },
+	stdin: { contents: 'export * from "./src/constants"; export * from "./src/post-source"; export * from "./src/media"; export * from "./src/media-size"; export * from "./src/note-template"; export * from "./src/template-editor"; export { default as Plugin } from "./src/main"; export { ClipPostModal } from "./src/modal"; export { XClipperSettingTab } from "./src/settings-tab";', resolveDir: path.resolve(__dirname, '..') },
 	bundle: true, write: false, format: 'cjs', platform: 'node', external: ['obsidian'],
 }).outputFiles[0].text;
 

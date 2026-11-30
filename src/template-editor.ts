@@ -3,29 +3,52 @@ import type { WorkspaceLeaf } from "obsidian";
 import type XClipperPlugin from "./main";
 import { DEFAULT_FRONTMATTER_TEMPLATE, DEFAULT_NOTE_TEMPLATE } from "./constants";
 import type { XClipperSettings } from "./constants";
-import { compileTemplates, DATA_VARIABLES, DISPLAY_VARIABLES, escapeMarkdown, previewData, renderNote } from "./note-template";
+import { compileTemplates, DATA_VARIABLES, DISPLAY_VARIABLES, previewData, renderNote } from "./note-template";
 import { errorMessage } from "./types";
+import type { NoteData } from "./types";
 
 export const TEMPLATE_EDITOR_VIEW = "x-clipper-template-editor";
 
 // Preview the layout without requesting remote images or opening local embeds.
 // The source tab still shows the exact output that would be saved.
-export function preparePreviewMarkdown(markdown: string): string {
-	return markdown
+export function preparePreviewMarkdown(markdown: string, data?: NoteData): string {
+	const html = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+	const placeholder = (source: string, requestedWidth?: number): string => {
+		const item = data?.media.find((media) => media.localPath === source || media.sourceUrl === source);
+		const ratio = item?.width && item.height && Number.isFinite(item.width) && Number.isFinite(item.height) && item.width > 0 && item.height > 0 ? `${item.width}/${item.height}` : "";
+		const label = ratio && item?.width && item.height ? item.width === item.height ? "Square" : item.width > item.height ? "Landscape" : "Portrait" : "Media";
+		const width = requestedWidth || (item?.width && Number.isFinite(item.width) ? Math.min(10000, item.width) : 480);
+		const caption = `${requestedWidth ? `Display width: ${requestedWidth}px` : ratio ? "Original size" : "Dimensions unavailable"}${ratio ? "" : " (aspect ratio unknown)"}`;
+		return `\n<div class="x-clipper-media-placeholder" data-preview-width="${width}" data-preview-ratio="${ratio}"><strong>${label} preview</strong><span>${html(caption)}</span><span>${html(item ? "Shared image / video sizing" : source)}</span></div>\n`;
+	};
+	const width = (value: string | undefined): number | undefined => value && /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 10000 ? Number(value) : undefined;
+	const output = markdown
+		.replace(/</g, "&lt;")
 		.replace(/!\[\[([^\]\n]+)\]\]/g, (_match, path: string) => {
-			const label = /\.(mp4|webm|mov)(?:[|#]|$)/i.test(path) ? "Video" : "Image";
-			return `\n> **${label} preview**\n> ${escapeMarkdown(path)}\n`;
+			const [source, size] = path.split("|");
+			return placeholder(source, width(size));
 		})
-		.replace(/!\[([^\]\n]*)\]\((?:<[^>\n]*>|[^)\n]*)\)/g, (_match, label: string) => `\n> **Remote image preview**\n> ${escapeMarkdown(label)}\n`)
-		.replace(/\\*!\[/g, "\\!\\[")
-		.replace(/</g, "&lt;");
+		.replace(/!\[([^\]\n]*)\]\(([^)\n]*)\)/g, (_match, label: string, url: string) => placeholder(url.replace(/^(?:<|&lt;)|>$/g, ""), width(label.split("|")[1])))
+		.replace(/\\*!\[/g, "\\!\\[");
+	// Compare adjacent orientation samples in one group, preserving headings and
+	// other template content between separate media sections.
+	const card = '<div class="x-clipper-media-placeholder"[^>]*><strong>[^<]*</strong><span>[^<]*</span><span>[^<]*</span></div>';
+	return output.replace(new RegExp(`(${card})(?:\\s*${card})+`, "g"), (group) => `\n<div class="x-clipper-media-preview-group">\n${group}\n</div>\n`);
+}
+
+function sizePreviewPlaceholders(element: HTMLElement): void {
+	for (const placeholder of Array.from(element.querySelectorAll<HTMLElement>(".x-clipper-media-placeholder"))) {
+		const width = placeholder.getAttribute("data-preview-width") || "";
+		const ratio = placeholder.getAttribute("data-preview-ratio") || "";
+		if (/^\d+$/.test(width) && Number(width) >= 1 && Number(width) <= 10000) placeholder.style.width = `${width}px`;
+		if (/^\d+\/\d+$/.test(ratio)) placeholder.style.aspectRatio = ratio;
+	}
 }
 
 export class TemplateEditor extends Component {
 	private body: string;
 	private yaml: string;
 	private savedSignature: string;
-	private sample = "media";
 	private previewMode = "rendered";
 	private sequence = 0;
 	private closed = false;
@@ -90,18 +113,18 @@ export class TemplateEditor extends Component {
 		help.createEl("p", { text: "Data variables (Markdown and YAML): " + DATA_VARIABLES.join(", ") });
 		help.createEl("p", { text: "Markdown display variables: " + DISPLAY_VARIABLES.join(", ") });
 		help.createEl("p", { text: "Use [tags_inline] and [media]/[images]/[videos] to display lists. *_paths contain successful downloads only. [image_links]/[video_links] explicitly include URL links even with omit selected. A whole quoted YAML placeholder preserves its type. Use flat values/lists and plain keys; quote literal dates. Backslash before a bracket token keeps it literal. Only listed bracket names are variables; other labels, Markdown links and [[wiki links]] remain unchanged. Legacy {{name}} and {{#if name}}...{{/if}} also work. Nested conditions, else, scripts, YAML anchors and duplicate keys are not supported." });
+		const sizing = editor.createEl("details", { cls: "x-clipper-template-help" });
+		sizing.createEl("summary", { text: "Image and video display sizes" });
+		sizing.createEl("pre", { text: "[media landscape=640 portrait=x640]\n\n[media size=480 landscape=640 portrait=x640 square=480]", cls: "x-clipper-template-source" });
+		sizing.createEl("p", { text: "Use one [media] placeholder to share sizes between images and videos. landscape is horizontal; portrait is vertical. Sizes are pixels: 640 fixes width, x640 fixes height, 640x480 fits inside a box. Aspect ratio is preserved; narrow panes can reduce the display width. Use size=640 as a fallback when dimensions are unknown. Square media uses square, then landscape, then size. These options change display only, not the downloaded files. Remote videos remain links." });
 		const preview = columns.createDiv({ cls: "x-clipper-template-pane x-clipper-template-output" });
 		preview.createEl("h3", { text: "Live preview" });
 		const toolbar = preview.createDiv({ cls: "x-clipper-template-preview-controls" });
-		const sampleField = toolbar.createEl("label", { cls: "x-clipper-template-preview-field" });
-		sampleField.createEl("span", { text: "Sample" });
-		const sampleSelect = new DropdownComponent(sampleField).addOption("media", "Images and video").addOption("text", "Text only").addOption("quotes", "Quoted author / no tags").setValue(this.sample).onChange((value) => { this.sample = value; this.schedulePreview(); });
-		sampleSelect.selectEl.setAttribute("aria-label", "Preview sample");
 		const viewField = toolbar.createEl("label", { cls: "x-clipper-template-preview-field" });
 		viewField.createEl("span", { text: "View" });
 		const viewSelect = new DropdownComponent(viewField).addOption("rendered", "Rendered note").addOption("source", "Markdown source").setValue(this.previewMode).onChange((value) => { this.previewMode = value; this.schedulePreview(); });
 		viewSelect.selectEl.setAttribute("aria-label", "Preview display mode");
-		preview.createEl("p", { text: "Sample data only. Media is shown as placeholders; HTML is displayed as text. No note or attachment is created.", cls: "x-clipper-template-preview-hint" });
+		preview.createEl("p", { text: "One sample note with shared landscape and portrait media placeholders. Adjacent samples are shown side by side for comparison. HTML is displayed as text. No note or attachment is created.", cls: "x-clipper-template-preview-hint" });
 		this.yamlPreview = preview.createDiv({ cls: "x-clipper-template-yaml-preview" });
 		this.previewEl = preview.createDiv({ cls: "x-clipper-template-rendered markdown-rendered" });
 		const footer = this.container.createDiv({ cls: "x-clipper-template-footer" });
@@ -141,7 +164,8 @@ export class TemplateEditor extends Component {
 		try {
 			const settings = this.draft();
 			const compiled = this.validate(settings);
-			const output = renderNote(previewData(settings, this.sample), settings, compiled);
+			const sample = previewData(settings);
+			const output = renderNote(sample, settings, compiled);
 			const match = output.match(/^---\n([\s\S]*?)\n---\n\n/);
 			const content = match ? output.slice(match[0].length) : output;
 			const stage = this.container.ownerDocument.createElement("div");
@@ -150,7 +174,8 @@ export class TemplateEditor extends Component {
 			} else {
 				owner = new Component();
 				owner.load();
-				await MarkdownRenderer.render(this.app, preparePreviewMarkdown(content), stage, `${settings.postsFolder ? settings.postsFolder + "/" : ""}__template_preview__.md`, owner);
+				await MarkdownRenderer.render(this.app, preparePreviewMarkdown(content, sample), stage, `${settings.postsFolder ? settings.postsFolder + "/" : ""}__template_preview__.md`, owner);
+				sizePreviewPlaceholders(stage);
 			}
 			if (sequence !== this.sequence || this.closed) { owner?.unload(); return; }
 			this.previewOwner?.unload();
@@ -195,7 +220,7 @@ export class TemplateEditor extends Component {
 			await this.plugin.saveSettings();
 			this.savedSignature = JSON.stringify([settings.noteTemplate, settings.frontmatterTemplate]);
 			if (!this.closed) {
-				const unusedMedia = (settings.downloadImages || settings.downloadVideos) && !/(?:\{\{\s*(?:media|images|videos|image_paths|video_paths)\s*\}\}|\[\s*(?:media|images|videos|image_paths|video_paths)\s*\])/.test(settings.noteTemplate + "\n" + settings.frontmatterTemplate);
+				const unusedMedia = (settings.downloadImages || settings.downloadVideos) && !/(?:\{\{\s*(?:media|images|videos|image_paths|video_paths)(?:\s+[^{}]*)?\s*\}\}|\[\s*(?:media|images|videos|image_paths|video_paths)(?:\s+[^\]\r\n]*)?\s*\])/.test(settings.noteTemplate + "\n" + settings.frontmatterTemplate);
 				if (unusedMedia) new Notice("Template saved. Downloads are enabled but the template has no media/path variable. Disable downloads if attachments are unnecessary.");
 				this.feedback.setText("Template saved.");
 				try { this.closeEditor(); }

@@ -10,6 +10,7 @@ import { compileTemplates, renderNote, previewData } from "./note-template";
 import { errorMessage } from "./types";
 import type { PostData } from "./types";
 import { TEMPLATE_EDITOR_VIEW, TemplateEditorModal, TemplateEditorView } from "./template-editor";
+import { registerMediaSizing } from "./media-size";
 
 export default class XClipperPlugin extends Plugin {
 	settings = normalizeSettings(undefined);
@@ -20,6 +21,7 @@ export default class XClipperPlugin extends Plugin {
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
+		registerMediaSizing(this);
 		this.registerView(TEMPLATE_EDITOR_VIEW, (leaf) => new TemplateEditorView(leaf, this));
 		addIcon(X_ICON_ID, X_ICON_SVG);
 		this.addRibbonIcon(X_ICON_ID, "Clip post", () => this.openClipPostModal());

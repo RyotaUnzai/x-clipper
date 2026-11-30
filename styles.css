@@ -81,6 +81,12 @@
   border-color: var(--text-muted);
 }
 
+video[data-x-clipper-sized="true"] {
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
 .x-clipper-template-modal {
   width: min(1440px, 96vw);
   max-width: 96vw;
@@ -230,6 +236,47 @@
   overflow-wrap: anywhere;
   font-size: 13px;
   user-select: text;
+}
+
+.x-clipper-media-preview-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 12px 0;
+}
+
+.x-clipper-media-preview-group > .x-clipper-media-placeholder {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.x-clipper-media-placeholder {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 0;
+  margin: 12px 0;
+  padding: 16px;
+  overflow: hidden;
+  border: 1px dashed var(--background-modifier-border-hover);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.x-clipper-media-placeholder > span {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.x-clipper-media-placeholder[data-preview-ratio=""] {
+  min-height: 96px;
 }
 
 .x-clipper-template-yaml-preview {

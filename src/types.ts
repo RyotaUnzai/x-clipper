@@ -1,5 +1,11 @@
 export interface PostReference { screenName: string; statusId: string; }
-export interface SourceMedia { kind: "image" | "video"; sourceUrl: string; index: number; }
+export interface SourceMedia {
+	kind: "image" | "video";
+	sourceUrl: string;
+	index: number;
+	width?: number;
+	height?: number;
+}
 export interface PostData {
 	id: string;
 	url: string;

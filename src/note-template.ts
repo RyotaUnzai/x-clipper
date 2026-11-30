@@ -2,7 +2,9 @@ import { parseYaml, stringifyYaml } from "obsidian";
 import { DEFAULT_FRONTMATTER_TEMPLATE, DEFAULT_NOTE_TEMPLATE, normalizeTags, record, isValidTag } from "./constants";
 import type { XClipperSettings } from "./constants";
 import { mediaUrl } from "./media";
-import type { MediaResult, NoteData } from "./types";
+import type { MediaResult, NoteData, SourceMedia } from "./types";
+import { isMediaVariable, mediaDisplayWidth, parseMediaSizeOptions } from "./media-size";
+import type { MediaSizeOptions } from "./media-size";
 
 export const DATA_VARIABLES = [
 	"title", "post_id", "post_url", "author_name", "author_screen_name", "author_url", "post_text",
@@ -16,7 +18,7 @@ type Values = Map<string, Value>;
 type Scalar = string | number | boolean | null;
 type Property = Scalar | Scalar[];
 type Properties = Record<string, Property>;
-type Token = { kind: "text"; text: string } | { kind: "variable"; name: string } | { kind: "if"; name: string; children: Token[] };
+type Token = { kind: "text"; text: string } | { kind: "variable"; name: string; mediaSize?: MediaSizeOptions } | { kind: "if"; name: string; children: Token[] };
 
 function variable(name: string, allowed: Set<string> = knownVariables): string {
 	if (!allowed.has(name)) throw new Error(`Unknown or unavailable template variable: ${name}`);
@@ -50,13 +52,13 @@ function normalizePlaceholders(source: string, markdown: boolean): string {
 				const name = source.slice(index + 1, end).trim();
 				const nextEnd = source[end + 1] === "[" ? source.indexOf("]", end + 2) : -1;
 				const nextName = nextEnd === -1 ? "" : source.slice(end + 2, nextEnd).trim();
-				const nextToken = knownVariables.has(nextName) || nextName === "/if" || nextName.startsWith("if ");
+				const nextToken = knownVariables.has(nextName) || isMediaVariable(nextName) || nextName === "/if" || nextName.startsWith("if ");
 				const label = markdown && (source[end + 1] === "(" || (nextEnd !== -1 && !nextToken) || references.has(name.toLowerCase()));
 				if (!/[\[\r\n]/.test(name)) {
 					let token: string | undefined;
 					if (name.startsWith("if ")) token = `{{#if ${name.slice(3).trim()}}}`;
 					else if (name === "/if") token = "{{/if}}";
-					else if (!label && knownVariables.has(name)) token = `{{${name}}}`;
+					else if (!label && (knownVariables.has(name) || isMediaVariable(name))) token = `{{${name}}}`;
 					if (token) { output += token; index = end + 1; continue; }
 				}
 			} else { output += source.slice(index); break; }
@@ -95,7 +97,12 @@ function parseBody(template: string): Token[] {
 			if (!condition) throw new Error("Unexpected closing condition ([/if] or {{/if}}).");
 			condition = undefined;
 			target = root;
-		} else target.push({ kind: "variable", name: variable(name) });
+		} else {
+			const media = name.match(/^(media|images|videos)\s+(.+)$/);
+			target.push(media
+				? { kind: "variable", name: media[1], mediaSize: parseMediaSizeOptions(media[1], media[2]) }
+				: { kind: "variable", name: variable(name) });
+		}
 	}
 	literal(template.slice(offset));
 	if (condition) throw new Error("Missing closing condition ([/if] or {{/if}}).");
@@ -187,12 +194,16 @@ function mediaLink(item: MediaResult): string {
 	try { return link(`${item.kind === "image" ? "Image" : "Video"} ${item.index}${item.status === "failed" ? " (download failed)" : ""}`, mediaUrl(item.sourceUrl)); }
 	catch { return ""; }
 }
-function renderMedia(item: MediaResult, settings: XClipperSettings): string {
-	if (item.status === "downloaded" && item.localPath) return `![[${item.localPath}]]`;
+function renderMedia(item: MediaResult, settings: XClipperSettings, size?: MediaSizeOptions): string {
+	const width = size ? mediaDisplayWidth(item, size) : undefined;
+	if (item.status === "downloaded" && item.localPath) return `![[${item.localPath}${width ? `|${width}` : ""}]]`;
 	if (item.status === "failed") return mediaLink(item);
 	if (settings.skippedMediaMode === "omit") return "";
 	const remote = mediaLink(item);
-	return settings.skippedMediaMode === "remote" && item.kind === "image" && remote ? `!${remote}` : remote;
+	if (settings.skippedMediaMode === "remote" && item.kind === "image" && remote) {
+		return `!${width ? remote.replace(/^\[([^\]]*)\]/, `[$1|${width}]`) : remote}`;
+	}
+	return remote;
 }
 
 function frontmatterValues(template: Properties, values: Values): Properties {
@@ -267,6 +278,11 @@ export function renderNote(data: NoteData, settings: XClipperSettings, compiled 
 		if (token.kind === "text") return token.text;
 		const value = body.get(token.name);
 		if (token.kind === "if") return (Array.isArray(value) ? value.length : value) ? render(token.children) : "";
+		if (token.mediaSize) {
+			const items = token.name === "images" ? data.media.filter((item) => item.kind === "image")
+				: token.name === "videos" ? data.media.filter((item) => item.kind === "video") : data.media;
+			return items.map((item) => renderMedia(item, settings, token.mediaSize)).filter(Boolean).join("\n\n");
+		}
 		if (Array.isArray(value)) throw new Error(`Use a display variable instead of the list [${token.name}] in Markdown.`);
 		return value === null || value === undefined ? "" : String(value);
 	}).join("");
@@ -275,9 +291,12 @@ export function renderNote(data: NoteData, settings: XClipperSettings, compiled 
 }
 
 export function previewData(settings: XClipperSettings, variant = "media"): NoteData {
-	const media = variant === "text" ? [] : [
-		{ kind: "image" as const, sourceUrl: "https://pbs.twimg.com/media/example.jpg", index: 1 },
-		{ kind: "video" as const, sourceUrl: "https://video.twimg.com/example.mp4", index: 2 },
+	const dimensions = variant === "unknown" ? {} : variant === "portrait" ? { width: 720, height: 1280 }
+		: variant === "square" ? { width: 1080, height: 1080 } : { width: 1280, height: 720 };
+	const shared = variant === "media" || variant === "quotes";
+	const media: SourceMedia[] = variant === "text" ? [] : [
+		{ kind: "video", sourceUrl: "https://video.twimg.com/example.mp4", index: 1, ...dimensions },
+		{ kind: "image", sourceUrl: "https://pbs.twimg.com/media/example.jpg", index: 2, ...(shared ? { width: 720, height: 1280 } : dimensions) },
 	];
 	return {
 		post: { id: "123456789", url: "https://x.com/example/status/123456789", authorName: variant === "quotes" ? 'Example "Artist"' : "Example Author", authorScreenName: "example", authorUrl: "https://x.com/example", text: "Example post content.\nA second line with #tools.", media },

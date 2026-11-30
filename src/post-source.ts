@@ -19,7 +19,14 @@ function mediaItem(value: unknown, kind?: SourceMedia["kind"]): SourceMedia {
 	const item = record(value);
 	const type = kind || (item.type === "photo" || item.type === "image" ? "image" : item.type === "video" || item.type === "gif" ? "video" : undefined);
 	if (!type || typeof item.url !== "string" || !item.url) throw new Error("Invalid media item in API response");
-	return { kind: type, sourceUrl: item.url, index: 0 };
+	const size = record(item.size);
+	const width = item.width ?? size.width;
+	const height = item.height ?? size.height;
+	const dimension = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 1000000;
+	return {
+		kind: type, sourceUrl: item.url, index: 0,
+		...(dimension(width) && dimension(height) ? { width, height } : {}),
+	};
 }
 export function normalizePostResponse(value: unknown, provider: "fx" | "vx", reference: PostReference): PostData {
 	const root = record(value);
