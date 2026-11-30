@@ -1,172 +1,94 @@
 import { App, Modal, Setting, TextComponent, ButtonComponent, Notice } from "obsidian";
+import { normalizeTags, parseManualTags } from "./constants";
+import { parsePostUrl } from "./post-source";
+import { errorMessage } from "./types";
 
 export class ClipPostModal extends Modal {
-	constructor(
-		app: App,
-		onSubmit: (url: string, shouldOpen: boolean, tags: string) => Promise<void>,
-		openAfterSave = false,
-		suggestedTags: string[] = [],
-		lastUsedTags: string[] = []
-	) {
+	constructor(app: App, onSubmit: (url: string, shouldOpen: boolean, tags: string) => Promise<void>, openAfterSave = false, suggestedTags: string[] = [], lastUsedTags: string[] = []) {
 		super(app);
 		this.setTitle("Clip post");
-
 		let url = "";
-		let tags = "";
-		const selectedTags = new Set<string>();
-
-		new Setting(this.contentEl)
-			.setName("Post URL")
-			.setDesc("Enter the URL of the post you want to save");
-
-		const controlsRow = this.contentEl.createDiv({
-			cls: "x-post-saver-controls-row",
+		let tags = normalizeTags(lastUsedTags).map((tag) => `#${tag}`).join(" ");
+		let shouldOpen = openAfterSave;
+		let busy = false;
+		const buttons = new Map<string, HTMLButtonElement>();
+		const syncButtons = (): void => {
+			const selected = new Set(normalizeTags(tags.trim().split(/\s+/)).map((tag) => tag.toLowerCase()));
+			for (const [tag, button] of buttons) {
+				const active = selected.has(tag.toLowerCase());
+				button.classList.toggle("x-post-saver-tag-btn-active", active);
+				button.setAttribute("aria-pressed", String(active));
+				button.disabled = busy;
+			}
+		};
+		new Setting(this.contentEl).setName("Post URL").setDesc("Enter the URL of the post you want to save");
+		const controls = this.contentEl.createDiv({ cls: "x-post-saver-controls-row" });
+		const urlInput = new TextComponent(controls).setPlaceholder("https://x.com/username/status/...").onChange((value) => { url = value; });
+		urlInput.inputEl.classList.add("x-post-saver-text");
+		const paste = new ButtonComponent(controls).setIcon("paste").setTooltip("Paste from clipboard").onClick(async () => {
+			try {
+				const value = await navigator.clipboard.readText();
+				if (!busy && value.trim()) { url = value.trim(); urlInput.setValue(url); }
+				else if (!busy) new Notice("Clipboard is empty");
+			} catch { new Notice("Failed to read clipboard"); }
 		});
-
-		const textInput = new TextComponent(controlsRow)
-			.setPlaceholder("https://x.com/username/status/...")
-			.onChange((value) => {
-				url = value;
-			});
-
-		if (textInput.inputEl) {
-			textInput.inputEl.classList.add("x-post-saver-text");
-		}
-
-		// クリップボードから貼り付けボタン
-		new ButtonComponent(controlsRow)
-			.setIcon("paste")
-			.setTooltip("Paste from clipboard")
-			.onClick(async () => {
-				try {
-					const clipText = await navigator.clipboard.readText();
-					if (clipText && clipText.trim()) {
-						url = clipText;
-						textInput.setValue(clipText);
-						new Notice("Pasted from clipboard");
-					} else {
-						new Notice("Clipboard is empty");
-					}
-				} catch {
-					new Notice("Failed to read clipboard");
-				}
-			});
-
-		// タグ入力欄
-		let tagInput: TextComponent | null = null;
-		new Setting(this.contentEl)
-			.setName("Tags")
-			.setDesc("Space-separated tags (e.g. #houdini #3dcg)")
-			.addText((text) => {
-				tagInput = text;
-				text
-					.setPlaceholder("#houdini #3dcg")
-					.onChange((value) => {
-						tags = value;
-					});
-			});
-
-		// よく使うタグのトグルボタン
-		if (suggestedTags.length > 0) {
-			const tagSuggestContainer = this.contentEl.createDiv({
-				cls: "x-post-saver-tag-suggest",
-			});
-			tagSuggestContainer.createEl("div", {
-				text: "Recent tags:",
-				cls: "x-post-saver-tag-suggest-label",
-			});
-
-			const tagButtonsRow = tagSuggestContainer.createDiv({
-				cls: "x-post-saver-tag-buttons",
-			});
-
-			const syncTagInput = (): void => {
-				const manualTags = tags
-					.trim()
-					.split(/\s+/)
-					.filter((t) => t.length > 0)
-					.filter((t) => {
-						const normalized = t.startsWith("#") ? t : `#${t}`;
-						return !suggestedTags.includes(normalized.replace(/^#/, ""));
-					});
-
-				const allTags = [
-					...Array.from(selectedTags).map((t) => `#${t}`),
-					...manualTags,
-				];
-				tags = allTags.join(" ");
-				if (tagInput) {
+		let tagInput: TextComponent;
+		new Setting(this.contentEl).setName("Tags").setDesc("Space-separated tags, for example #tools #art/rigging").addText((input) => {
+			tagInput = input;
+			input.setValue(tags).setPlaceholder("#tools #art/rigging").onChange((value) => { tags = value; syncButtons(); });
+		});
+		const candidates = normalizeTags([...lastUsedTags, ...suggestedTags]);
+		if (candidates.length) {
+			const container = this.contentEl.createDiv({ cls: "x-post-saver-tag-suggest" });
+			container.createEl("div", { text: "Recent tags:", cls: "x-post-saver-tag-suggest-label" });
+			const row = container.createDiv({ cls: "x-post-saver-tag-buttons" });
+			for (const tag of candidates) {
+				const button = row.createEl("button", { text: `#${tag}`, cls: "x-post-saver-tag-btn", attr: { type: "button" } });
+				buttons.set(tag, button);
+				button.addEventListener("click", () => {
+					if (busy) return;
+					const current = normalizeTags(tags.trim().split(/\s+/).filter(Boolean));
+					const selected = current.some((item) => item.toLowerCase() === tag.toLowerCase());
+					tags = (selected ? current.filter((item) => item.toLowerCase() !== tag.toLowerCase()) : [...current, tag]).map((item) => `#${item}`).join(" ");
 					tagInput.setValue(tags);
-				}
-			};
-
-			for (const tag of suggestedTags) {
-				const isLastUsed = lastUsedTags.includes(tag);
-
-				const btn = tagButtonsRow.createEl("button", {
-					text: `#${tag}`,
-					cls: isLastUsed
-						? "x-post-saver-tag-btn x-post-saver-tag-btn-active"
-						: "x-post-saver-tag-btn",
-				});
-
-				if (isLastUsed) {
-					selectedTags.add(tag);
-				}
-
-				btn.addEventListener("click", () => {
-					if (selectedTags.has(tag)) {
-						selectedTags.delete(tag);
-						btn.classList.remove("x-post-saver-tag-btn-active");
-					} else {
-						selectedTags.add(tag);
-						btn.classList.add("x-post-saver-tag-btn-active");
-					}
-					syncTagInput();
+					syncButtons();
 				});
 			}
-
-			syncTagInput();
-
-			// 一括オフボタン
-			const clearBtn = tagSuggestContainer.createEl("button", {
-				text: "Clear all",
-				cls: "x-post-saver-tag-clear",
-			});
-			clearBtn.addEventListener("click", () => {
-				selectedTags.clear();
-				tagButtonsRow.querySelectorAll(".x-post-saver-tag-btn").forEach((btn) => {
-					btn.classList.remove("x-post-saver-tag-btn-active");
-				});
-				syncTagInput();
-			});
 		}
-
-		let shouldOpen = openAfterSave;
-
+		const clear = new ButtonComponent(this.contentEl).setButtonText("Clear all").onClick(() => {
+			if (busy) return;
+			tags = "";
+			tagInput.setValue("");
+			syncButtons();
+		});
+		new Setting(this.contentEl).setName("Open after saving").addToggle((toggle) => toggle.setValue(shouldOpen).onChange((value) => { shouldOpen = value; }));
 		new Setting(this.contentEl)
-			.setName("Open after saving")
-			.setDesc("Open the saved post note after it is created")
-			.addToggle((toggle) =>
-				toggle.setValue(shouldOpen).onChange((value) => {
-					shouldOpen = value;
-				})
-			);
-
-		new Setting(this.contentEl)
-			.addButton((btn) =>
-				btn
-					.setButtonText("Clip post")
-					.setCta()
-					.onClick(() => {
-						this.close();
-						void onSubmit(url, shouldOpen, tags);
-					})
-			)
-			.addButton((btn) =>
-				btn.setButtonText("Cancel").onClick(() => {
-					this.close();
-				})
-			);
+			.addButton((button) => button.setButtonText("Close").setTooltip("Closing the dialog does not cancel an active save.").onClick(() => this.close()))
+			.addButton((button) => button.setButtonText("Clip post").setCta().onClick(async () => {
+			if (busy) return;
+			try {
+				if (!parsePostUrl(url)) throw new Error("Enter a valid X/Twitter post URL.");
+				parseManualTags(tags);
+				busy = true;
+				button.setDisabled(true).setButtonText("Saving...");
+				urlInput.setDisabled(true);
+				tagInput.setDisabled(true);
+				paste.setDisabled(true);
+				clear.setDisabled(true);
+				syncButtons();
+				await onSubmit(url, shouldOpen, tags);
+				this.close();
+			} catch (error) { new Notice(`Could not save post: ${errorMessage(error)}`); }
+			finally {
+				busy = false;
+				button.setDisabled(false).setButtonText("Clip post");
+				urlInput.setDisabled(false);
+				tagInput.setDisabled(false);
+				paste.setDisabled(false);
+				clear.setDisabled(false);
+				syncButtons();
+			}
+		}));
+		syncButtons();
 	}
 }

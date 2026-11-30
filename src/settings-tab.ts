@@ -1,58 +1,42 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type XClipperPlugin from "./main";
+import { normalizeFolder } from "./constants";
+import type { SkippedMediaMode } from "./constants";
+import { errorMessage } from "./types";
 
 export class XClipperSettingTab extends PluginSettingTab {
-	plugin: XClipperPlugin;
+	constructor(app: App, public plugin: XClipperPlugin) { super(app, plugin); }
 
-	constructor(app: App, plugin: XClipperPlugin) {
-		super(app, plugin);
-		this.plugin = plugin;
+	private async persist(): Promise<void> {
+		try { await this.plugin.saveSettings(); }
+		catch (error) { new Notice(`Could not save settings: ${errorMessage(error)}`); }
 	}
 
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
-
-		new Setting(containerEl)
-			.setName("Posts folder")
-			.setDesc(
-				'Choose where to save your posts. Leave empty to save in your vault\'s ' +
-				'root folder, or specify a path like "Bookmarks/Posts" to organize them in subfolders.'
-			)
-			.addText((text) =>
-				text
-					.setPlaceholder("Posts")
-					.setValue(this.plugin.settings.postsFolder)
-					.onChange(async (value) => {
-						this.plugin.settings.postsFolder = value;
-						await this.plugin.saveSettings();
-					})
-			);
-
-		new Setting(containerEl)
-			.setName("Copy note path to clipboard")
-			.setDesc(
-				"Automatically copy the path to the saved post note to your clipboard after saving."
-			)
-			.addToggle((toggle) =>
-				toggle
-					.setValue(this.plugin.settings.copyPathToClipboard)
-					.onChange(async (value) => {
-						this.plugin.settings.copyPathToClipboard = value;
-						await this.plugin.saveSettings();
-					})
-			);
-
-		new Setting(containerEl)
-			.setName("Open saved note after saving")
-			.setDesc("Automatically open the saved post note after saving")
-			.addToggle((toggle) =>
-				toggle
-					.setValue(this.plugin.settings.openAfterSave)
-					.onChange(async (value) => {
-						this.plugin.settings.openAfterSave = value;
-						await this.plugin.saveSettings();
-					})
-			);
+		let folder = this.plugin.settings.postsFolder;
+		new Setting(containerEl).setName("Posts folder").setDesc("Vault-relative folder. Leave empty to save in the vault root.").addText((text) => {
+			text.setValue(folder).setPlaceholder("X_Posts").onChange((value) => { folder = value; });
+			text.inputEl.addEventListener("blur", () => {
+				try {
+					const normalized = normalizeFolder(folder);
+					if (normalized !== this.plugin.settings.postsFolder) { this.plugin.settings.postsFolder = normalized; void this.persist(); }
+				} catch (error) { new Notice(errorMessage(error)); text.setValue(this.plugin.settings.postsFolder); }
+			});
+		});
+		for (const [key, name] of [["copyPathToClipboard", "Copy note link to clipboard"], ["openAfterSave", "Open saved note after saving"], ["downloadImages", "Download images"], ["downloadVideos", "Download videos"]] as const) {
+			new Setting(containerEl).setName(name).addToggle((toggle) => toggle.setValue(this.plugin.settings[key]).onChange(async (value) => {
+				this.plugin.settings[key] = value;
+				await this.persist();
+			}));
+		}
+		new Setting(containerEl).setName("Media when downloading is disabled").setDesc("Links avoid automatic media requests. Remote mode embeds images; videos remain links. Remote URLs may stop working. Synced settings can affect other devices.").addDropdown((dropdown) => dropdown
+			.addOption("links", "Keep URL links").addOption("omit", "Omit media").addOption("remote", "Remote images / video links")
+			.setValue(this.plugin.settings.skippedMediaMode).onChange(async (value) => {
+				this.plugin.settings.skippedMediaMode = value as SkippedMediaMode;
+				await this.persist();
+			}));
+		new Setting(containerEl).setName("Note template").setDesc("Open the two-pane editor to edit Markdown and YAML with a live preview. Desktop opens a separate window; mobile uses a full-size dialog. Frontmatter remains at the top of the note.").addButton((button) => button.setButtonText("Open template editor").setCta().onClick(() => this.plugin.openTemplateEditor()));
 	}
 }

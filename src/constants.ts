@@ -1,39 +1,114 @@
-// ── X ロゴのカスタムアイコン ──
 export const X_ICON_ID = "x-logo";
 export const X_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="currentColor"><path d="M58.17 43.09 79.7 18h-5.1L55.9 40.08 41.82 18H24l22.58 32.87L24 76.84h5.1l19.74-22.95L63.18 76.84H81L58.17 43.09ZM51.38 51.57l-2.29-3.27L31.34 21.5h7.83l14.69 21.01 2.29 3.27 19.09 27.31h-7.83L51.38 51.57Z"/></svg>`;
 
-// ── デフォルト設定 ──
+export const DEFAULT_NOTE_TEMPLATE = `# [title][if tags_inline]
+
+[tags_inline][/if][if media]
+
+[media][/if][if post_text]
+
+[post_text][/if][if author_line]
+
+[author_line][/if]
+
+[original_line]
+
+[saved_line]`;
+
+const LEGACY_DEFAULT_NOTE_TEMPLATE = DEFAULT_NOTE_TEMPLATE
+	.replace(/\[if (\w+)\]/g, "{{#if $1}}")
+	.replace(/\[\/if\]/g, "{{/if}}")
+	.replace(/\[(\w+)\]/g, "{{$1}}");
+const PREVIOUS_DEFAULT_NOTE_TEMPLATE = LEGACY_DEFAULT_NOTE_TEMPLATE + `{{#if properties}}
+
+## Properties
+
+{{properties}}{{/if}}`;
+
+export const DEFAULT_FRONTMATTER_TEMPLATE = `author: "[author_name]"
+author_url: "[author_url]"
+post_url: "[post_url]"
+date_saved: "[date_saved]"
+tags: "[tags]"`;
+const LEGACY_DEFAULT_FRONTMATTER_TEMPLATE = DEFAULT_FRONTMATTER_TEMPLATE.replace(/\[(\w+)\]/g, "{{$1}}");
+
+export interface TagHistoryEntry { manual: string[]; auto: string[]; all: string[]; }
+export type SkippedMediaMode = "omit" | "links" | "remote";
 export interface XClipperSettings {
+	settingsVersion: number;
 	postsFolder: string;
 	copyPathToClipboard: boolean;
 	openAfterSave: boolean;
 	recentTagHistory: TagHistoryEntry[];
+	lastManualTags: string[];
+	downloadImages: boolean;
+	downloadVideos: boolean;
+	skippedMediaMode: SkippedMediaMode;
+	templateMode: "default" | "custom";
+	noteTemplate: string;
+	frontmatterTemplate: string;
 }
-
-// タグ履歴のエントリ（新形式）
-export interface TagHistoryEntry {
-	manual: string[];
-	auto: string[];
-	all: string[];
-}
-
 export const DEFAULT_SETTINGS: XClipperSettings = {
-	postsFolder: "X_Posts",
-	copyPathToClipboard: true,
-	openAfterSave: false,
-	recentTagHistory: [],
+	settingsVersion: 1, postsFolder: "X_Posts", copyPathToClipboard: true, openAfterSave: false,
+	recentTagHistory: [], lastManualTags: [], downloadImages: true, downloadVideos: true,
+	skippedMediaMode: "links", templateMode: "default", noteTemplate: DEFAULT_NOTE_TEMPLATE,
+	frontmatterTemplate: DEFAULT_FRONTMATTER_TEMPLATE,
 };
-
-// ── 正規表現 ──
-
-// 絵文字を除去する正規表現
-export const EMOJI_REGEX =
-	/\p{Extended_Pictographic}[\u{FE00}-\u{FE0F}\u{20E3}]?(?:\u{200D}\p{Extended_Pictographic}[\u{FE00}-\u{FE0F}\u{20E3}]?)*/gu;
-
-// 日本語を含むファイル名に使える文字の正規表現
-export const SANITIZE_REGEX =
-	/[^a-zA-Z0-9\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF ]/g;
-
-// ハッシュタグ抽出用正規表現
-export const HASHTAG_REGEX =
-	/[#＃][\w\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\uFF00-\uFFEF]+/g;
+export function record(value: unknown): Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function strings(value: unknown): string[] {
+	return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+export function normalizeFolder(value: string): string {
+	const input = value.trim().replace(/\\/g, "/");
+	if (input.startsWith("/")) throw new Error("Use a vault-relative folder, or leave it empty for the vault root.");
+	const folder = input.replace(/\/+$/, "");
+	if (!folder) return "";
+	if (folder.split("/").some((part) => !part || part === "." || part === ".." || /[<>:"|?*#\[\]^\u0000-\u001f]/.test(part) || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) {
+		throw new Error("Use a vault-relative folder without invalid characters or '..'.");
+	}
+	return folder;
+}
+export function normalizeTags(values: string[]): string[] {
+	const unique = new Map<string, string>();
+	for (const value of values) {
+		const clean = value.replace(/^[#\uff03]/, "");
+		if (clean && !unique.has(clean.toLowerCase())) unique.set(clean.toLowerCase(), clean);
+	}
+	return [...unique.values()];
+}
+export function isValidTag(tag: string): boolean {
+	return /^[\p{L}\p{N}\p{M}\p{Extended_Pictographic}_/\-\uFE0F\u200D]+$/u.test(tag) && /[^\p{N}]/u.test(tag) && !tag.startsWith("/") && !tag.endsWith("/") && !tag.includes("//");
+}
+export function parseManualTags(input: string): string[] {
+	const tags = normalizeTags(input.trim().split(/\s+/).filter(Boolean));
+	const invalid = tags.filter((tag) => !isValidTag(tag));
+	if (invalid.length) throw new Error(`Invalid tag(s): ${invalid.join(", ")}`);
+	return tags;
+}
+export function extractTags(text: string): string[] {
+	return normalizeTags(text.match(/[#\uff03][\p{L}\p{N}\p{M}\p{Extended_Pictographic}_/\-\uFE0F\u200D]+/gu) || []).filter(isValidTag);
+}
+export function normalizeSettings(value: unknown): XClipperSettings {
+	const raw = record(value);
+	const history = Array.isArray(raw.recentTagHistory) ? raw.recentTagHistory.map((item) => {
+		if (Array.isArray(item)) { const tags = strings(item); return { manual: [...tags], auto: [], all: [...tags] }; }
+		const entry = record(item);
+		return { manual: strings(entry.manual), auto: strings(entry.auto), all: strings(entry.all) };
+	}) : [];
+	let folder = DEFAULT_SETTINGS.postsFolder;
+	try { if (typeof raw.postsFolder === "string") folder = normalizeFolder(raw.postsFolder); } catch { /* Keep the safe default. */ }
+	const bool = (key: string, fallback: boolean): boolean => typeof raw[key] === "boolean" ? raw[key] as boolean : fallback;
+	const last = history[history.length - 1];
+	return {
+		...raw, settingsVersion: 1, postsFolder: folder,
+		copyPathToClipboard: bool("copyPathToClipboard", true), openAfterSave: bool("openAfterSave", false), recentTagHistory: history,
+		lastManualTags: normalizeTags(Array.isArray(raw.lastManualTags) ? strings(raw.lastManualTags) : last?.manual || []).filter(isValidTag),
+		downloadImages: bool("downloadImages", true), downloadVideos: bool("downloadVideos", true),
+		skippedMediaMode: ["omit", "links", "remote"].includes(String(raw.skippedMediaMode)) ? raw.skippedMediaMode as SkippedMediaMode : "links",
+		templateMode: raw.templateMode === "custom" ? "custom" : "default",
+		noteTemplate: typeof raw.noteTemplate === "string" && ![LEGACY_DEFAULT_NOTE_TEMPLATE, PREVIOUS_DEFAULT_NOTE_TEMPLATE].includes(raw.noteTemplate) ? raw.noteTemplate : DEFAULT_NOTE_TEMPLATE,
+		frontmatterTemplate: typeof raw.frontmatterTemplate === "string" && raw.frontmatterTemplate !== LEGACY_DEFAULT_FRONTMATTER_TEMPLATE ? raw.frontmatterTemplate : DEFAULT_FRONTMATTER_TEMPLATE,
+	};
+}
