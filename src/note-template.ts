@@ -54,7 +54,7 @@ function normalizePlaceholders(source: string, markdown: boolean): string {
 				const nextName = nextEnd === -1 ? "" : source.slice(end + 2, nextEnd).trim();
 				const nextToken = knownVariables.has(nextName) || isMediaVariable(nextName) || nextName === "/if" || nextName.startsWith("if ");
 				const label = markdown && (source[end + 1] === "(" || (nextEnd !== -1 && !nextToken) || references.has(name.toLowerCase()));
-				if (!/[\[\r\n]/.test(name)) {
+				if (!name.includes("[") && !/[\r\n]/.test(name)) {
 					let token: string | undefined;
 					if (name.startsWith("if ")) token = `{{#if ${name.slice(3).trim()}}}`;
 					else if (name === "/if") token = "{{/if}}";

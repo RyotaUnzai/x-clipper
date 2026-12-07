@@ -1,4 +1,5 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import type { SettingDefinitionItem } from "obsidian";
 import type XClipperPlugin from "./main";
 import { normalizeFolder } from "./constants";
 import type { SkippedMediaMode } from "./constants";
@@ -12,31 +13,63 @@ export class XClipperSettingTab extends PluginSettingTab {
 		catch (error) { new Notice(`Could not save settings: ${errorMessage(error)}`); }
 	}
 
+	// The definitions contain only data and deferred render callbacks. Building
+	// the search index must not create controls, save settings or open windows.
+	private definitions(): { name: string; desc?: string; render: (setting: Setting) => void }[] {
+		return [
+			{
+				name: "Posts folder", desc: "Vault-relative folder. Leave empty to save in the vault root.",
+				render: (setting) => {
+					let folder = this.plugin.settings.postsFolder;
+					setting.addText((text) => {
+						text.setValue(folder).setPlaceholder("X_Posts").onChange((value) => { folder = value; });
+						text.inputEl.addEventListener("blur", () => {
+							try {
+								const normalized = normalizeFolder(folder);
+								if (normalized !== this.plugin.settings.postsFolder) { this.plugin.settings.postsFolder = normalized; void this.persist(); }
+							} catch (error) { new Notice(errorMessage(error)); text.setValue(this.plugin.settings.postsFolder); }
+						});
+					});
+				},
+			},
+			...([["copyPathToClipboard", "Copy note link to clipboard"], ["openAfterSave", "Open saved note after saving"], ["downloadImages", "Download images"], ["downloadVideos", "Download videos"]] as const).map(([key, name]) => ({
+				name,
+				render: (setting: Setting): void => {
+					setting.addToggle((toggle) => toggle.setValue(this.plugin.settings[key]).onChange(async (value) => {
+						this.plugin.settings[key] = value;
+						await this.persist();
+					}));
+				},
+			})),
+			{
+				name: "Media when downloading is disabled", desc: "Links avoid automatic media requests. Remote mode embeds images; videos remain links. Remote URLs may stop working. Synced settings can affect other devices.",
+				render: (setting) => {
+					setting.addDropdown((dropdown) => dropdown
+						.addOption("links", "Keep URL links").addOption("omit", "Omit media").addOption("remote", "Remote images / video links")
+						.setValue(this.plugin.settings.skippedMediaMode).onChange(async (value) => {
+							this.plugin.settings.skippedMediaMode = value as SkippedMediaMode;
+							await this.persist();
+						}));
+				},
+			},
+			{
+				name: "Note template", desc: "Open the two-pane editor to edit Markdown and YAML with a live preview. Desktop opens a separate window; mobile uses a full-size dialog. Frontmatter remains at the top of the note.",
+				render: (setting) => {
+					setting.addButton((button) => button.setButtonText("Open template editor").setCta().onClick(() => this.plugin.openTemplateEditor()));
+				},
+			},
+		];
+	}
+
+	getSettingDefinitions(): SettingDefinitionItem[] { return this.definitions(); }
+
+	// Obsidian < 1.13.0 uses display(); newer versions render the definitions.
 	display(): void {
-		const { containerEl } = this;
-		containerEl.empty();
-		let folder = this.plugin.settings.postsFolder;
-		new Setting(containerEl).setName("Posts folder").setDesc("Vault-relative folder. Leave empty to save in the vault root.").addText((text) => {
-			text.setValue(folder).setPlaceholder("X_Posts").onChange((value) => { folder = value; });
-			text.inputEl.addEventListener("blur", () => {
-				try {
-					const normalized = normalizeFolder(folder);
-					if (normalized !== this.plugin.settings.postsFolder) { this.plugin.settings.postsFolder = normalized; void this.persist(); }
-				} catch (error) { new Notice(errorMessage(error)); text.setValue(this.plugin.settings.postsFolder); }
-			});
-		});
-		for (const [key, name] of [["copyPathToClipboard", "Copy note link to clipboard"], ["openAfterSave", "Open saved note after saving"], ["downloadImages", "Download images"], ["downloadVideos", "Download videos"]] as const) {
-			new Setting(containerEl).setName(name).addToggle((toggle) => toggle.setValue(this.plugin.settings[key]).onChange(async (value) => {
-				this.plugin.settings[key] = value;
-				await this.persist();
-			}));
+		this.containerEl.empty();
+		for (const definition of this.definitions()) {
+			const setting = new Setting(this.containerEl).setName(definition.name);
+			if (definition.desc) setting.setDesc(definition.desc);
+			definition.render(setting);
 		}
-		new Setting(containerEl).setName("Media when downloading is disabled").setDesc("Links avoid automatic media requests. Remote mode embeds images; videos remain links. Remote URLs may stop working. Synced settings can affect other devices.").addDropdown((dropdown) => dropdown
-			.addOption("links", "Keep URL links").addOption("omit", "Omit media").addOption("remote", "Remote images / video links")
-			.setValue(this.plugin.settings.skippedMediaMode).onChange(async (value) => {
-				this.plugin.settings.skippedMediaMode = value as SkippedMediaMode;
-				await this.persist();
-			}));
-		new Setting(containerEl).setName("Note template").setDesc("Open the two-pane editor to edit Markdown and YAML with a live preview. Desktop opens a separate window; mobile uses a full-size dialog. Frontmatter remains at the top of the note.").addButton((button) => button.setButtonText("Open template editor").setCta().onClick(() => this.plugin.openTemplateEditor()));
 	}
 }

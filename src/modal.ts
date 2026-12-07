@@ -40,7 +40,7 @@ export class ClipPostModal extends Modal {
 		const candidates = normalizeTags([...lastUsedTags, ...suggestedTags]);
 		if (candidates.length) {
 			const container = this.contentEl.createDiv({ cls: "x-post-saver-tag-suggest" });
-			container.createEl("div", { text: "Recent tags:", cls: "x-post-saver-tag-suggest-label" });
+			container.createDiv({ text: "Recent tags:", cls: "x-post-saver-tag-suggest-label" });
 			const row = container.createDiv({ cls: "x-post-saver-tag-buttons" });
 			for (const tag of candidates) {
 				const button = row.createEl("button", { text: `#${tag}`, cls: "x-post-saver-tag-btn", attr: { type: "button" } });

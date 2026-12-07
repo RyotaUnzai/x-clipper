@@ -52,7 +52,7 @@ export function normalizePostResponse(value: unknown, provider: "fx" | "vx", ref
 	};
 }
 export type PostRequest = (url: string) => Promise<{ status: number; json: unknown }>;
-export async function fetchPostData(reference: PostReference, request: PostRequest, delay: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))): Promise<PostData> {
+export async function fetchPostData(reference: PostReference, request: PostRequest, delay: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms))): Promise<PostData> {
 	let lastError: unknown = new Error("All API requests failed");
 	for (const provider of ["fx", "vx"] as const) {
 		const host = provider === "fx" ? "api.fxtwitter.com" : "api.vxtwitter.com";

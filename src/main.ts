@@ -1,6 +1,6 @@
 import { Plugin, Notice, TFile, TFolder, Platform, addIcon, requestUrl, parseYaml } from "obsidian";
 import type { WorkspaceLeaf } from "obsidian";
-import { X_ICON_ID, X_ICON_SVG, normalizeSettings, normalizeFolder, normalizeTags, parseManualTags, extractTags, record, isValidTag } from "./constants";
+import { X_ICON_ID, X_ICON_SVG, normalizeSettings, normalizeFolder, normalizeTags, parseManualTags, extractTags, record, isValidTag, stripControlCharacters } from "./constants";
 import type { XClipperSettings } from "./constants";
 import { XClipperSettingTab } from "./settings-tab";
 import { ClipPostModal } from "./modal";
@@ -53,7 +53,6 @@ export default class XClipperPlugin extends Plugin {
 
 	onunload(): void {
 		this.templateModal?.close();
-		this.app.workspace.detachLeavesOfType(TEMPLATE_EDITOR_VIEW);
 	}
 
 	async loadSettings(): Promise<void> {
@@ -116,19 +115,19 @@ export default class XClipperPlugin extends Plugin {
 			try {
 				// Only delete the exact object created by this operation, never a replacement.
 				const referenced = Object.values(this.app.metadataCache.resolvedLinks || {}).some((targets) => Object.prototype.hasOwnProperty.call(targets, file.path));
-				if (!referenced && this.app.vault.getAbstractFileByPath(file.path) === file) await this.app.vault.delete(file);
+				if (!referenced && this.app.vault.getAbstractFileByPath(file.path) === file) await this.app.fileManager.trashFile(file);
 			} catch { failures++; }
 		}
 		for (const folder of [...folders].reverse()) {
 			try {
-				if (this.app.vault.getAbstractFileByPath(folder.path) === folder && folder.children.length === 0) await this.app.vault.delete(folder);
+				if (this.app.vault.getAbstractFileByPath(folder.path) === folder && folder.children.length === 0) await this.app.fileManager.trashFile(folder);
 			} catch { failures++; }
 		}
 		if (failures) new Notice("Some newly created attachments or empty folders could not be cleaned up.");
 	}
 
 	private fileName(post: PostData): string {
-		const clean = (value: string, limit: number): string => [...value.replace(/[\u0000-\u001f/\\:*?"<>|#\[\]^]/g, "").replace(/\s+/g, " ").trim()].slice(0, limit).join("").replace(/[. ]+$/, "");
+		const clean = (value: string, limit: number): string => [...stripControlCharacters(value).replace(/[/\\:*?"<>|#[\]^]/g, "").replace(/\s+/g, " ").trim()].slice(0, limit).join("").replace(/[. ]+$/, "");
 		return `${clean(post.authorName, 60) || "Unknown"} - ${clean(post.text, 20) || "post"} (${post.id}).md`;
 	}
 

@@ -1,4 +1,3 @@
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const esbuild = require('esbuild');
@@ -15,10 +14,11 @@ function harness() {
 	class Element {
 		constructor() {
 			this.children = []; this.classes = new Set(); this.events = {}; this.attributes = {};
-			this.ownerDocument = { createElement: () => new Element() };
+			this.ownerDocument = { adoptNode: node => { node.ownerDocument = this.ownerDocument; return node; } };
 			this.classList = { add: (...names) => names.forEach(n => this.classes.add(n)), remove: (...names) => names.forEach(n => this.classes.delete(n)), toggle: (name, on) => { if (on) this.classes.add(name); else this.classes.delete(name); } };
 		}
 		createDiv(options = {}) { return this.createEl('div', options); }
+		createSpan(options = {}) { return this.createEl('span', options); }
 		createEl(tag, options = {}) { const el = new Element(); el.tag = tag; el.text = options.text || ''; for (const c of (options.cls || '').split(' ')) if (c) el.classes.add(c); this.children.push(el); return el; }
 		setText(text) { this.text = text; }
 		setAttribute(key, value) { this.attributes[key] = value; }
@@ -77,7 +77,12 @@ function harness() {
 		file.parent = parent; parent.children.push(file); files.set(file.path, file); return file;
 	}
 	const frontmatter = content => { const m = typeof content === 'string' && content.match(/^---\n([\s\S]*?)\n---/); try { return m ? yaml.load(m[1]) : undefined; } catch { return undefined; } };
-	const app = { vault, metadataCache: { getFileCache: file => ({ frontmatter: frontmatter(file.content) }) }, workspace: { getLeaf: () => ({ openFile: async file => { operations.push(['open', file.path]); if (app.failOpen) throw Error('open failed'); } }) } };
+	const app = { vault, fileManager: { trashFile: async file => {
+		operations.push(['trash', file.path]);
+		if (app.failTrash) throw Error('trash failed');
+		if (file instanceof TFolder && file.children.length) throw Error('not empty');
+		files.delete(file.path); file.parent.children = file.parent.children.filter(f => f !== file);
+	} }, metadataCache: { getFileCache: file => ({ frontmatter: frontmatter(file.content) }) }, workspace: { getLeaf: () => ({ openFile: async file => { operations.push(['open', file.path]); if (app.failOpen) throw Error('open failed'); } }) } };
 	let request = async () => { throw Error('unexpected network'); };
 	const clipboard = { readText: async () => '', writeText: async text => { operations.push(['clipboard', text]); } };
 	class BasePlugin { constructor() { this.app = app; } async loadData() { return this.savedData; } async saveData(value) { if (this.failSettings) throw Error('settings failed'); this.savedData = value; } }
@@ -86,8 +91,9 @@ function harness() {
 		parseYaml: value => yaml.load(value), stringifyYaml: value => yaml.dump(value, { lineWidth: -1 }), requestUrl: options => request(options),
 	};
 	const module = { exports: {} };
-	vm.runInNewContext(bundle, { module, exports: module.exports, require: name => { if (name === 'obsidian') return mock; throw Error(name); }, URL, Date, setTimeout, clearTimeout, console, navigator: { clipboard } });
-	return { ...module.exports, app, vault, files, operations, notices, widgets, clipboard, TFile, TFolder, Element, mock, renderCalls, insert, frontmatter, setRequest: fn => { request = fn; } };
+	const timers = { setTimeout, clearTimeout };
+	vm.runInNewContext(bundle, { module, exports: module.exports, require: name => { if (name === 'obsidian') return mock; throw Error(name); }, URL, Date, window: timers, createDiv: () => new Element(), console, navigator: { clipboard } });
+	return { ...module.exports, app, vault, files, operations, notices, widgets, clipboard, TFile, TFolder, Element, mock, renderCalls, timers, insert, frontmatter, setRequest: fn => { request = fn; } };
 }
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 function post(overrides = {}) { return { id: '123456789', url: 'https://x.com/alice/status/123456789', authorName: 'Alice', authorScreenName: 'alice', authorUrl: 'https://x.com/alice', text: 'A post about #tools', media: [], ...overrides }; }

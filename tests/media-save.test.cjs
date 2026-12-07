@@ -151,3 +151,32 @@ test('special MIME names cannot use inherited object properties as extensions', 
 	const result = await h.downloadMedia(post({ media: [sourceMedia[0]] }), h.normalizeSettings(), h.vault, path => plugin.ensureFolderExists(path, folders), async () => response('__proto__'));
 	assert.equal(result.items[0].status, 'failed'); assert.equal(folders.length, 0);
 });
+
+test('rollback honors trash preferences without permanently deleting files', async () => {
+	const h = harness(), plugin = new h.Plugin(); api(h, post({ media: sourceMedia }));
+	h.vault.failNote = true;
+	await assert.rejects(plugin.clipPost(post().url, false, ''), /disk full/);
+	assert.equal(h.operations.filter(operation => operation[0] === 'trash').length, 4);
+	assert(!h.operations.some(operation => operation[0] === 'delete')); assert.equal(h.files.size, 1);
+});
+
+test('failed trash cleanup retains files and reports a warning without a permanent-delete fallback', async () => {
+	const h = harness(), plugin = new h.Plugin(); api(h, post({ media: sourceMedia }));
+	h.vault.failNote = true; h.app.failTrash = true;
+	await assert.rejects(plugin.clipPost(post().url, false, ''), /disk full/);
+	assert(h.notices.some(message => message.includes('could not be cleaned up')));
+	assert(!h.operations.some(operation => operation[0] === 'delete'));
+	assert.equal([...h.files.values()].filter(file => file instanceof h.TFile).length, 2);
+});
+
+test('cleanup skips replacement objects, referenced files and non-empty folders', async () => {
+	const h = harness(), plugin = new h.Plugin(), folders = [];
+	await plugin.ensureFolderExists('a/b', folders);
+	const original = await h.vault.createBinary('a/b/replaced.jpg', new ArrayBuffer(1));
+	const replacement = new h.TFile(original.path, new ArrayBuffer(2)); h.files.set(original.path, replacement);
+	const referenced = await h.vault.createBinary('a/b/referenced.jpg', new ArrayBuffer(1));
+	h.app.metadataCache.resolvedLinks = { 'other.md': { [referenced.path]: 1 } };
+	await plugin.cleanup([original, referenced], folders);
+	assert.equal(h.files.get(original.path), replacement); assert.equal(h.files.get(referenced.path), referenced);
+	assert(h.files.has('a/b')); assert(!h.operations.some(operation => operation[0] === 'trash'));
+});
