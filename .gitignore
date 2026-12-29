@@ -9,3 +9,6 @@ data.json
 
 # release packages
 Release/
+
+# local editor preferences
+.vscode/settings.json

@@ -2,6 +2,63 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { harness, plain } = require('./helpers.cjs');
 
+test('delayed clipboard reads respect edits, saving locks the toggle and closing dismisses once', async () => {
+	const h = harness();
+	let paste, release, dismissed = 0;
+	h.clipboard.readText = () => new Promise(resolve => { paste = resolve; });
+	const modal = new h.ClipPostModal(h.app, () => new Promise(resolve => { release = resolve; }), false, [], [], () => { dismissed++; });
+	modal.open();
+	const url = h.widgets.find(w => w.kind === 'text' && !w.setting);
+	assert.equal(url.inputEl.attributes['aria-label'], 'Post URL');
+	const reading = h.widgets.find(w => w.kind === 'button' && !w.label).click();
+	await url.input('https://x.com/a/status/123');
+	paste('https://x.com/b/status/456');
+	await reading;
+	assert.equal(url.value, 'https://x.com/a/status/123');
+	const saving = h.widgets.find(w => w.label === 'Clip post').click();
+	assert.equal(h.widgets.find(w => w.kind === 'toggle').disabled, true);
+	modal.close();
+	assert.equal(dismissed, 1);
+	release(); await saving;
+	assert.equal(dismissed, 1);
+});
+
+test('closing the editor unloads a pending preview before the renderer settles', async () => {
+	const h = harness();
+	let release;
+	h.app.renderHook = () => new Promise(resolve => { release = resolve; });
+	const editor = new h.TemplateEditor(h.app, new h.Plugin(), new h.Element(), () => {});
+	editor.load();
+	const owner = h.renderCalls.at(-1).owner;
+	editor.unload();
+	assert(owner.unloaded);
+	release(); await new Promise(resolve => setImmediate(resolve));
+});
+
+test('tag history queued during a template save persists only the committed template', async () => {
+	for (const fail of [true, false]) {
+		const h = harness(), plugin = new h.Plugin();
+		const editor = new h.TemplateEditor(h.app, plugin, new h.Element(), () => {});
+		editor.load();
+		await h.widgets.find(w => w.setting === 'Markdown body').input('[post_text]');
+		await editor.refreshPreview();
+		const writes = [];
+		plugin.saveData = async value => {
+			writes.push(value);
+			if (writes.length === 1 && fail) throw Error('disk full');
+		};
+		const save = editor.save();
+		assert.equal(plugin.settings.templateMode, 'default');
+		await Promise.all([save, plugin.recordTagHistory(['later'], [])]);
+		assert.equal(writes.length, 2);
+		assert.equal(writes[0].noteTemplate, '[post_text]');
+		assert.equal(writes[1].noteTemplate, fail ? h.DEFAULT_NOTE_TEMPLATE : '[post_text]');
+		assert.equal(plugin.settings.noteTemplate, writes[1].noteTemplate);
+		assert.deepEqual(plain(writes[1].lastManualTags), ['later']);
+		editor.unload();
+	}
+});
+
 test('typed tags and suggestion buttons share state; Clear all removes typed tags too', async () => {
 	const h = harness(); const modal = new h.ClipPostModal(h.app, async () => {}, false, ['foo', 'bar'], ['outside']);
 	const input = h.widgets.find(w => w.setting === 'Tags');

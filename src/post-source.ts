@@ -32,12 +32,19 @@ export function normalizePostResponse(value: unknown, provider: "fx" | "vx", ref
 	const root = record(value);
 	if (typeof root.code === "number" && root.code >= 400) throw new Error(`API error ${root.code}`);
 	const post = provider === "fx" ? record(root.tweet) : root;
-	const media = record(post.media);
 	let items: SourceMedia[];
 	if (provider === "vx") items = list(post.media_extended).map((item) => mediaItem(item));
-	else if (Array.isArray(media.all) && media.all.length) items = media.all.map((item) => mediaItem(item));
-	else items = [...list(media.photos).map((item) => mediaItem(item, "image")), ...list(media.videos).map((item) => mediaItem(item, "video"))];
+	else {
+		if (post.media != null && (typeof post.media !== "object" || Array.isArray(post.media))) throw new Error("Invalid media object in API response");
+		const media = record(post.media);
+		const all = list(media.all);
+		items = all.length ? all.map((item) => mediaItem(item))
+			: [...list(media.photos).map((item) => mediaItem(item, "image")), ...list(media.videos).map((item) => mediaItem(item, "video"))];
+	}
 	if ((post.text !== undefined && typeof post.text !== "string") || (typeof post.text !== "string" && !items.length)) throw new Error("API response does not contain a valid post");
+	if (!items.length && typeof post.text === "string" && !post.text.trim() && !post.quote && !post.qrt && !post.poll && !post.article && !record(post.media).external) {
+		throw new Error("API response contains an empty post");
+	}
 	const returnedId = provider === "fx" ? post.id : post.tweetID;
 	if (returnedId !== undefined && returnedId !== reference.statusId) throw new Error("API returned a different post ID");
 	const author = record(post.author);
@@ -52,25 +59,45 @@ export function normalizePostResponse(value: unknown, provider: "fx" | "vx", ref
 	};
 }
 export type PostRequest = (url: string) => Promise<{ status: number; json: unknown }>;
-export async function fetchPostData(reference: PostReference, request: PostRequest, delay: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms))): Promise<PostData> {
+function retryDelay(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		const cancel = (): void => {
+			window.clearTimeout(timer);
+			resolve();
+		};
+		const timer = window.setTimeout(() => {
+			signal?.removeEventListener("abort", cancel);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", cancel, { once: true });
+	});
+}
+export async function fetchPostData(reference: PostReference, request: PostRequest, delay = retryDelay, signal?: AbortSignal): Promise<PostData> {
 	let lastError: unknown = new Error("All API requests failed");
 	for (const provider of ["fx", "vx"] as const) {
 		const host = provider === "fx" ? "api.fxtwitter.com" : "api.vxtwitter.com";
 		const url = `https://${host}/${reference.screenName || "i"}/status/${reference.statusId}`;
 		for (let attempt = 0; attempt < 2; attempt++) {
+			if (signal?.aborted) throw new Error("Post request cancelled");
 			let transient = true;
 			try {
 				const response = await request(url);
-				const code = record(response.json).code;
-				const status = typeof code === "number" && code >= 400 ? code : response.status;
-				transient = status === 408 || status === 429 || status >= 500;
-				if (status >= 400) throw new Error(`Post API returned ${status}`);
+				if (signal?.aborted) throw new Error("Post request cancelled");
+				// requestUrl parses JSON lazily, including for non-JSON error pages.
 				transient = false;
-				return normalizePostResponse(response.json, provider, reference);
+				const payload: unknown = response.status === 200 ? response.json : undefined;
+				const code = record(payload).code;
+				const status = response.status === 200 && typeof code === "number" ? code : response.status;
+				if (status !== 200) {
+					transient = status === 408 || status === 429 || status >= 500;
+					throw new Error(`Post API returned ${status}`);
+				}
+				return normalizePostResponse(payload, provider, reference);
 			} catch (error) {
+				if (signal?.aborted) throw new Error("Post request cancelled");
 				lastError = error;
 				if (!transient || attempt === 1) break;
-				await delay(2000);
+				await delay(2000, signal);
 			}
 		}
 	}

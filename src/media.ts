@@ -1,6 +1,7 @@
 import { requestUrl, TFile, normalizePath } from "obsidian";
 import type { Vault } from "obsidian";
 import type { XClipperSettings } from "./constants";
+import type { CreatedFile } from "./note-storage";
 import { errorMessage } from "./types";
 import type { MediaResult, PostData, SourceMedia } from "./types";
 
@@ -24,16 +25,19 @@ function extension(item: SourceMedia, contentType: string, url: string): string 
 	throw new Error(`Unexpected media content type: ${mime || "missing"}`);
 }
 export type MediaRequest = (url: string) => Promise<{ status: number; headers: Record<string, string>; arrayBuffer: ArrayBuffer }>;
-export async function downloadMedia(post: PostData, settings: XClipperSettings, vault: Vault, ensureFolder: (path: string) => Promise<void>, request: MediaRequest = (url) => requestUrl({ url, method: "GET" })): Promise<{ items: MediaResult[]; createdFiles: TFile[] }> {
+export async function downloadMedia(post: PostData, settings: XClipperSettings, vault: Vault, ensureFolder: (path: string) => Promise<void>, request: MediaRequest = (url) => requestUrl({ url, method: "GET", throw: false }), signal?: AbortSignal): Promise<{ items: MediaResult[]; createdFiles: CreatedFile[] }> {
 	const items: MediaResult[] = [];
-	const createdFiles: TFile[] = [];
+	const createdFiles: CreatedFile[] = [];
 	const folder = normalizePath(settings.postsFolder ? `${settings.postsFolder}/attachments` : "attachments");
 	for (const item of post.media) {
+		// Return already-created files so the caller can roll them back on unload.
+		if (signal?.aborted) break;
 		if (!(item.kind === "image" ? settings.downloadImages : settings.downloadVideos)) { items.push({ ...item, status: "skipped" }); continue; }
 		try {
 			const url = mediaUrl(item.sourceUrl);
 			const response = await request(url);
-			if (response.status >= 400) throw new Error(`Media server returned ${response.status}`);
+			if (signal?.aborted) break;
+			if (response.status !== 200) throw new Error(`Media server returned ${response.status}`);
 			const type = Object.entries(response.headers).find(([name]) => name.toLowerCase() === "content-type")?.[1] || "";
 			const ext = extension(item, type, url);
 			const buffer = response.arrayBuffer;
@@ -42,13 +46,14 @@ export async function downloadMedia(post: PostData, settings: XClipperSettings, 
 			const base = `${folder}/post_${post.id}_${item.kind}_${item.index}`;
 			let saved: TFile | undefined;
 			for (let suffix = 0; suffix < 100; suffix++) {
+				if (signal?.aborted) return { items, createdFiles };
 				const path = `${base}${suffix ? `_${suffix}` : ""}.${ext}`;
 				if (vault.getAbstractFileByPath(path)) continue;
 				try { saved = await vault.createBinary(path, buffer); break; }
 				catch (error) { if (!vault.getAbstractFileByPath(path)) throw error; }
 			}
 			if (!saved) throw new Error("Could not find an unused media filename");
-			createdFiles.push(saved);
+			createdFiles.push({ file: saved, path: saved.path, mtime: saved.stat.mtime, size: saved.stat.size });
 			items.push({ ...item, status: "downloaded", localPath: saved.path });
 		} catch (error) { items.push({ ...item, status: "failed", error: errorMessage(error) }); }
 	}

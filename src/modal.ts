@@ -1,10 +1,14 @@
 import { App, Modal, Setting, TextComponent, ButtonComponent, Notice } from "obsidian";
+import type { ToggleComponent } from "obsidian";
 import { normalizeTags, parseManualTags } from "./constants";
 import { parsePostUrl } from "./post-source";
 import { errorMessage } from "./types";
 
 export class ClipPostModal extends Modal {
-	constructor(app: App, onSubmit: (url: string, shouldOpen: boolean, tags: string) => Promise<void>, openAfterSave = false, suggestedTags: string[] = [], lastUsedTags: string[] = []) {
+	private pasteRevision = 0;
+	private dismissed = false;
+
+	constructor(app: App, onSubmit: (url: string, shouldOpen: boolean, tags: string) => Promise<void>, openAfterSave = false, suggestedTags: string[] = [], lastUsedTags: string[] = [], private onDismiss?: () => void) {
 		super(app);
 		this.setTitle("Clip post");
 		let url = "";
@@ -23,18 +27,23 @@ export class ClipPostModal extends Modal {
 		};
 		new Setting(this.contentEl).setName("Post URL").setDesc("Enter the URL of the post you want to save");
 		const controls = this.contentEl.createDiv({ cls: "x-post-saver-controls-row" });
-		const urlInput = new TextComponent(controls).setPlaceholder("https://x.com/username/status/...").onChange((value) => { url = value; });
+		const urlInput = new TextComponent(controls).setPlaceholder("https://x.com/username/status/...").onChange((value) => { this.pasteRevision++; url = value; });
 		urlInput.inputEl.classList.add("x-post-saver-text");
+		urlInput.inputEl.setAttribute("aria-label", "Post URL");
+		urlInput.inputEl.setAttribute("inputmode", "url");
 		const paste = new ButtonComponent(controls).setIcon("paste").setTooltip("Paste from clipboard").onClick(async () => {
+			const revision = ++this.pasteRevision;
 			try {
 				const value = await navigator.clipboard.readText();
-				if (!busy && value.trim()) { url = value.trim(); urlInput.setValue(url); }
-				else if (!busy) new Notice("Clipboard is empty");
-			} catch { new Notice("Failed to read clipboard"); }
+				if (revision !== this.pasteRevision) return;
+				if (value.trim()) { url = value.trim(); urlInput.setValue(url); }
+				else new Notice("Clipboard is empty");
+			} catch { if (revision === this.pasteRevision) new Notice("Failed to read clipboard"); }
 		});
 		let tagInput: TextComponent;
 		new Setting(this.contentEl).setName("Tags").setDesc("Space-separated tags, for example #tools #art/rigging").addText((input) => {
 			tagInput = input;
+			input.inputEl.setAttribute("aria-label", "Tags");
 			input.setValue(tags).setPlaceholder("#tools #art/rigging").onChange((value) => { tags = value; syncButtons(); });
 		});
 		const candidates = normalizeTags([...lastUsedTags, ...suggestedTags]);
@@ -61,34 +70,41 @@ export class ClipPostModal extends Modal {
 			tagInput.setValue("");
 			syncButtons();
 		});
-		new Setting(this.contentEl).setName("Open after saving").addToggle((toggle) => toggle.setValue(shouldOpen).onChange((value) => { shouldOpen = value; }));
+		let openToggle: ToggleComponent;
+		new Setting(this.contentEl).setName("Open after saving").addToggle((toggle) => {
+			openToggle = toggle.setValue(shouldOpen).onChange((value) => { shouldOpen = value; });
+		});
+		const setBusy = (value: boolean, button: ButtonComponent): void => {
+			busy = value;
+			button.setDisabled(value).setButtonText(value ? "Saving..." : "Clip post");
+			urlInput.setDisabled(value);
+			tagInput.setDisabled(value);
+			openToggle.setDisabled(value);
+			paste.setDisabled(value);
+			clear.setDisabled(value);
+			syncButtons();
+		};
 		new Setting(this.contentEl)
 			.addButton((button) => button.setButtonText("Close").setTooltip("Closing the dialog does not cancel an active save.").onClick(() => this.close()))
 			.addButton((button) => button.setButtonText("Clip post").setCta().onClick(async () => {
-			if (busy) return;
-			try {
-				if (!parsePostUrl(url)) throw new Error("Enter a valid X/Twitter post URL.");
-				parseManualTags(tags);
-				busy = true;
-				button.setDisabled(true).setButtonText("Saving...");
-				urlInput.setDisabled(true);
-				tagInput.setDisabled(true);
-				paste.setDisabled(true);
-				clear.setDisabled(true);
-				syncButtons();
-				await onSubmit(url, shouldOpen, tags);
-				this.close();
-			} catch (error) { new Notice(`Could not save post: ${errorMessage(error)}`); }
-			finally {
-				busy = false;
-				button.setDisabled(false).setButtonText("Clip post");
-				urlInput.setDisabled(false);
-				tagInput.setDisabled(false);
-				paste.setDisabled(false);
-				clear.setDisabled(false);
-				syncButtons();
-			}
-		}));
+				if (busy) return;
+				try {
+					if (!parsePostUrl(url)) throw new Error("Enter a valid X/Twitter post URL.");
+					parseManualTags(tags);
+					this.pasteRevision++;
+					setBusy(true, button);
+					await onSubmit(url, shouldOpen, tags);
+					if (!this.dismissed) this.close();
+				} catch (error) { new Notice(`Could not save post: ${errorMessage(error)}`); }
+				finally { if (!this.dismissed) setBusy(false, button); }
+			}));
 		syncButtons();
+	}
+
+	onClose(): void {
+		this.dismissed = true;
+		this.pasteRevision++;
+		this.onDismiss?.();
+		this.onDismiss = undefined;
 	}
 }

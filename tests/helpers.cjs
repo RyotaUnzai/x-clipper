@@ -5,7 +5,7 @@ const esbuild = require('esbuild');
 // production uses Obsidian's own YAML functions and adds no YAML dependency.
 const yaml = require(require.resolve('js-yaml', { paths: [path.dirname(require.resolve('eslint/package.json'))] }));
 const bundle = esbuild.buildSync({
-	stdin: { contents: 'export * from "./src/constants"; export * from "./src/post-source"; export * from "./src/media"; export * from "./src/media-size"; export * from "./src/note-template"; export * from "./src/template-editor"; export { default as Plugin } from "./src/main"; export { ClipPostModal } from "./src/modal"; export { XClipperSettingTab } from "./src/settings-tab";', resolveDir: path.resolve(__dirname, '..') },
+	stdin: { contents: 'export * from "./src/constants"; export * from "./src/note-storage"; export * from "./src/post-source"; export * from "./src/media"; export * from "./src/media-size"; export * from "./src/note-template"; export * from "./src/template-editor"; export { default as Plugin } from "./src/main"; export { ClipPostModal } from "./src/modal"; export { XClipperSettingTab } from "./src/settings-tab";', resolveDir: path.resolve(__dirname, '..') },
 	bundle: true, write: false, format: 'cjs', platform: 'node', external: ['obsidian'],
 }).outputFiles[0].text;
 
@@ -58,10 +58,11 @@ function harness() {
 	class ItemView extends Component { constructor(leaf) { super(); this.leaf = leaf; this.app = leaf.app; this.contentEl = new Element(); } }
 	class Modal { constructor(app) { this.app = app; this.contentEl = new Element(); this.modalEl = new Element(); } setTitle() {} open() { if (!this.opened) { this.opened = true; this.closed = false; this.onOpen?.(); } } close() { this.opened = false; this.closed = true; this.onClose?.(); } }
 	class TFolder { constructor(path) { this.path = path; this.children = []; } }
-	class TFile { constructor(path, content) { this.path = path; this.name = path.split('/').pop(); this.extension = this.name.split('.').pop(); this.content = content; } }
+	class TFile { constructor(path, content) { this.path = path; this.name = path.split('/').pop(); this.extension = this.name.split('.').pop(); this.content = content; this.stat = { mtime: 1, size: content?.byteLength ?? 0 }; } }
 	const files = new Map([['/', new TFolder('/')]]);
 	const operations = [];
 	const vault = {
+		getRoot: () => files.get('/'),
 		getAbstractFileByPath: path => files.get(path),
 		getMarkdownFiles: () => [...files.values()].filter(f => f instanceof TFile && f.extension === 'md'),
 		cachedRead: async file => file.content,
@@ -92,7 +93,7 @@ function harness() {
 	};
 	const module = { exports: {} };
 	const timers = { setTimeout, clearTimeout };
-	vm.runInNewContext(bundle, { module, exports: module.exports, require: name => { if (name === 'obsidian') return mock; throw Error(name); }, URL, Date, window: timers, createDiv: () => new Element(), console, navigator: { clipboard } });
+	vm.runInNewContext(bundle, { module, exports: module.exports, require: name => { if (name === 'obsidian') return mock; throw Error(name); }, activeDocument: { addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [] }, URL, Date, AbortController, TextEncoder, window: timers, createDiv: () => new Element(), console, navigator: { clipboard } });
 	return { ...module.exports, app, vault, files, operations, notices, widgets, clipboard, TFile, TFolder, Element, mock, renderCalls, timers, insert, frontmatter, setRequest: fn => { request = fn; } };
 }
 function plain(value) { return JSON.parse(JSON.stringify(value)); }

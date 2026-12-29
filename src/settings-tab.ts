@@ -2,7 +2,6 @@ import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type { SettingDefinitionItem } from "obsidian";
 import type XClipperPlugin from "./main";
 import { normalizeFolder } from "./constants";
-import type { SkippedMediaMode } from "./constants";
 import { errorMessage } from "./types";
 
 export class XClipperSettingTab extends PluginSettingTab {
@@ -25,9 +24,10 @@ export class XClipperSettingTab extends PluginSettingTab {
 						text.setValue(folder).setPlaceholder("X_Posts").onChange((value) => { folder = value; });
 						text.inputEl.addEventListener("blur", () => {
 							try {
-								const normalized = normalizeFolder(folder);
-								if (normalized !== this.plugin.settings.postsFolder) { this.plugin.settings.postsFolder = normalized; void this.persist(); }
-							} catch (error) { new Notice(errorMessage(error)); text.setValue(this.plugin.settings.postsFolder); }
+								folder = normalizeFolder(folder);
+								if (folder !== this.plugin.settings.postsFolder) { this.plugin.settings.postsFolder = folder; void this.persist(); }
+							} catch (error) { new Notice(errorMessage(error)); folder = this.plugin.settings.postsFolder; }
+							text.setValue(folder);
 						});
 					});
 				},
@@ -47,7 +47,8 @@ export class XClipperSettingTab extends PluginSettingTab {
 					setting.addDropdown((dropdown) => dropdown
 						.addOption("links", "Keep URL links").addOption("omit", "Omit media").addOption("remote", "Remote images / video links")
 						.setValue(this.plugin.settings.skippedMediaMode).onChange(async (value) => {
-							this.plugin.settings.skippedMediaMode = value as SkippedMediaMode;
+							if (value !== "omit" && value !== "links" && value !== "remote") return;
+							this.plugin.settings.skippedMediaMode = value;
 							await this.persist();
 						}));
 				},

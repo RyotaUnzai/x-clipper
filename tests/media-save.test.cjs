@@ -176,7 +176,96 @@ test('cleanup skips replacement objects, referenced files and non-empty folders'
 	const replacement = new h.TFile(original.path, new ArrayBuffer(2)); h.files.set(original.path, replacement);
 	const referenced = await h.vault.createBinary('a/b/referenced.jpg', new ArrayBuffer(1));
 	h.app.metadataCache.resolvedLinks = { 'other.md': { [referenced.path]: 1 } };
-	await plugin.cleanup([original, referenced], folders);
+	const snapshots = [original, referenced].map(file => ({ file, path: file.path, mtime: file.stat.mtime, size: file.stat.size }));
+	assert.equal(await h.cleanup(h.app, snapshots, folders), 0);
 	assert.equal(h.files.get(original.path), replacement); assert.equal(h.files.get(referenced.path), referenced);
 	assert(h.files.has('a/b')); assert(!h.operations.some(operation => operation[0] === 'trash'));
+});
+
+test('rollback keeps renamed attachments and files modified in place during the save', async () => {
+	for (const change of ['rename', 'mtime', 'size']) {
+		const h = harness(), plugin = new h.Plugin(); api(h, post({ media: sourceMedia }));
+		const image = 'X_Posts/attachments/post_123456789_image_1.jpg';
+		h.vault.create = async () => {
+			const file = h.files.get(image);
+			if (change === 'rename') {
+				h.files.delete(image);
+				file.path = 'X_Posts/attachments/renamed.jpg';
+				h.files.set(file.path, file);
+			} else file.stat[change]++;
+			throw Error('disk full');
+		};
+		await assert.rejects(plugin.clipPost(post().url, false, ''), /disk full/);
+		assert(h.files.has(change === 'rename' ? 'X_Posts/attachments/renamed.jpg' : image));
+		assert.deepEqual(h.operations.filter(op => op[0] === 'trash'), [['trash', 'X_Posts/attachments/post_123456789_video_2.mp4']]);
+	}
+});
+
+test('moving an attachment during a later download prevents a broken note', async () => {
+	const h = harness(), plugin = new h.Plugin(); api(h, post({ media: sourceMedia }));
+	const createBinary = h.vault.createBinary;
+	const original = 'X_Posts/attachments/post_123456789_image_1.jpg';
+	const moved = 'X_Posts/attachments/moved.jpg';
+	h.vault.createBinary = async (path, buffer) => {
+		if (path.endsWith('.mp4')) {
+			const file = h.files.get(original);
+			h.files.delete(original); file.path = moved; h.files.set(moved, file);
+		}
+		return createBinary(path, buffer);
+	};
+	await assert.rejects(plugin.clipPost(post().url, false, ''), /attachment changed/i);
+	assert.equal(notes(h).length, 0);
+	assert(h.files.has(moved));
+	assert(!h.files.has('X_Posts/attachments/post_123456789_video_2.mp4'));
+});
+
+test('rollback keeps an empty folder renamed by the user', async () => {
+	const h = harness(), plugin = new h.Plugin(), folders = [];
+	await plugin.ensureFolderExists('original', folders);
+	const folder = h.files.get('original');
+	h.files.delete('original'); folder.path = 'renamed'; h.files.set(folder.path, folder);
+	assert.equal(await h.cleanup(h.app, [], folders), 0);
+	assert.equal(h.files.get('renamed'), folder);
+});
+
+test('duplicate lookup only inspects Markdown files directly in the selected folder', async () => {
+	const h = harness(), plugin = new h.Plugin();
+	await plugin.ensureFolderExists('X_Posts/sub', []);
+	const content = '---\npost_url: "' + post().url + '"\n---\n';
+	const root = await h.vault.create('root.md', content);
+	await h.vault.create('X_Posts/sub/nested.md', content);
+	await h.vault.createBinary('X_Posts/image.jpg', new ArrayBuffer(1));
+	const old = await h.vault.create('X_Posts/legacy.md', content);
+	h.vault.getMarkdownFiles = () => assert.fail('unexpected vault scan');
+	const checked = [], cache = h.app.metadataCache.getFileCache;
+	h.app.metadataCache.getFileCache = file => { checked.push(file.path); return cache(file); };
+	assert.equal(await h.findExisting(h.app, post(), 'missing'), undefined);
+	assert.equal(await h.findExisting(h.app, post(), 'X_Posts'), old);
+	assert.equal(await h.findExisting(h.app, post(), ''), root);
+	assert.deepEqual(checked, [old.path, root.path]);
+});
+
+test('cold cache uses legacy frontmatter and respects conflicting IDs before choosing a suffix', async () => {
+	const h = harness(), name = 'Alice - post (123456789).md';
+	h.app.metadataCache.getFileCache = () => null;
+	const other = await h.vault.create(name, '---\npost_url: https://x.com/alice/status/999\n---\n');
+	assert.equal(await h.findExisting(h.app, post(), ''), undefined);
+	const saved = await h.savePostAsNote(h.vault, name, '', 'content', new AbortController().signal);
+	assert.equal(saved.path, 'Alice - post (123456789) 1.md');
+	assert.equal(h.files.get(name), other);
+	assert.equal(await h.findExisting(h.app, post(), ''), saved);
+	const legacy = await h.vault.create('Alice - Old title....md', '---\npost_url: https://twitter.com/alice/status/456\n---\n');
+	assert.equal(await h.findExisting(h.app, post({ id: '456', text: 'Old title' }), ''), legacy);
+});
+
+test('a cancellation during a filename collision prevents further writes', async () => {
+	const h = harness(), controller = new AbortController(), create = h.vault.create;
+	h.vault.create = async path => {
+		await create(path, 'other note');
+		controller.abort();
+		throw Error('exists');
+	};
+	await assert.rejects(h.savePostAsNote(h.vault, 'note.md', '', 'new note', controller.signal), /cancel/i);
+	assert.deepEqual(h.operations, [['note', 'note.md']]);
+	assert.equal(h.files.get('note.md').content, 'other note');
 });

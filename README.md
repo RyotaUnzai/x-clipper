@@ -4,19 +4,23 @@ Save X (Twitter) posts as Obsidian notes, with optional local images and videos.
 
 [日本語](README.ja.md)
 
-![](./assets/post_page.png)
+![Clip post dialog with URL and tag fields](./assets/clip_post_dialog.png)
 
 Paste a post URL using the ribbon's X icon or the **Clip post** command. Add space-separated tags, choose whether to open the note, then select **Clip post**. A failed save keeps the dialog's input. Closing the dialog does not cancel an active save.
 
-The plugin fetches public post data using FxTwitter, with vxTwitter as a fallback. It does not require your X credentials or an API key. These third-party services receive the requested post identifier. Private, deleted or unavailable posts may not be retrievable.
+The plugin checks for duplicates directly inside the selected posts folder after fetching the post. It compares the post ID in the `post_url` property or, if unavailable, the ID in a generated filename. It preserves existing notes and skips downloading their media again, including previously failed downloads. Moving a note outside that folder or removing both identifiers can lead to another copy. Existing notes and attachments are never bulk-renamed or migrated.
 
-New filenames include the post ID. Saving the same post again keeps the existing note, including your edits, and does not download its media again. Old notes are also recognized when their post_url metadata identifies the post. Existing notes and attachments are never bulk-renamed or migrated.
+## Network and privacy
+
+Clipping sends the account handle (or `i`) and post ID in an HTTPS GET request to FxTwitter (`api.fxtwitter.com`) to fetch public post data. If that fails, the plugin tries vxTwitter (`api.vxtwitter.com`). It drops the input URL's query and fragment. Neither an X login nor an API key is required. Private, deleted or unavailable posts may be inaccessible. Enabled media downloads request the supplied media paths and query strings on `twimg.com` or its subdomains. These services can see your IP address.
+
+The plugin stores settings and tag history in its local `data.json`. It does not send vault contents, manual tags or templates to the post services. Paste reads the clipboard on request. By default, saving copies the note link to the clipboard. Disabling the plugin stops retries and subsequent save steps. A request or write already in progress may finish. A completed note is kept.
 
 ## Installation
 
 Requires Obsidian **1.7.2 or later**. On Obsidian 1.13.0+, plugin settings appear in settings search. Earlier supported versions use the same settings through the legacy settings page.
 
-Install X Clipper from Community plugins, or copy main.js, manifest.json and styles.css from a release into `.obsidian/plugins/x-clipper/` and enable it. After replacing a running plugin, disable and re-enable it or restart Obsidian.
+Install [X Clipper](https://community.obsidian.md/plugins/x-clipper) from Community plugins and enable it. For manual installation, copy `main.js`, `manifest.json` and `styles.css` from the same [GitHub release](https://github.com/RyotaUnzai/x-clipper/releases) into `.obsidian/plugins/x-clipper/`. After replacing a running plugin, disable and re-enable it or restart Obsidian.
 
 ## Settings
 
@@ -85,7 +89,7 @@ Use plain property names and flat scalar values/lists. Quote literal dates. Nest
 | post_id, post_url | Post ID as a string, canonical post URL. |
 | author_name, author_screen_name, author_url | Author information. |
 | tags, manual_tags, auto_tags | Lists without #; combined, typed, and extracted tags. |
-| image_urls, video_urls | Original media URL lists. |
+| image_urls, video_urls | Validated HTTPS media URLs on twimg.com and its subdomains. |
 | image_paths, video_paths | Vault-relative paths of successful downloads only. |
 | image_count, video_count | Original media counts, including skipped files. |
 | downloaded_media_count | Number of successfully saved media files. |
@@ -137,3 +141,9 @@ Development requires Node.js 20.19+, 22.13+, or 24+. Use `npm ci`, `npm test`, `
 Automated coverage includes both API formats, template validation and YAML types, all download/skip combinations, note preservation, rollback through FileManager, settings migration, clipboard failures and tag UI state. Compatibility tests also cover settings-search indexing without side effects, shared legacy/declarative persistence, retained editor leaves, window-timer cleanup, Unicode tags and control characters. Native Obsidian behavior, the minimum supported app version, mobile memory limits and remote rendering still require device testing.
 
 API references: [FxTwitter](https://github.com/FxEmbed/FxEmbed/wiki/Status-Fetch-API), [vxTwitter](https://github.com/dylanpdx/BetterTwitFix/blob/main/api.md).
+
+For a GitHub release, attach the three installation files individually and use the exact version from `manifest.json` as the tag, without a leading `v`.
+
+## License
+
+[MIT](LICENSE)

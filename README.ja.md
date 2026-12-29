@@ -2,19 +2,23 @@
 
 X（Twitter）のポストをObsidianのノートとして保存するプラグインです。画像・動画をローカル保存するか、それぞれ個別に指定できます。[English](README.md)
 
-![](./assets/post_page.png)
+![URLとタグを入力するClip post画面](./assets/clip_post_dialog.png)
 
 リボンのXアイコンまたはコマンドパレットの **Clip post** からURLを入力し、必要ならタグと保存後に開く設定を指定します。保存に失敗しても入力内容を保持します。保存中にダイアログを閉じても処理は継続します。
 
-公開ポストのデータ取得にはFxTwitterを使い、利用できない場合はvxTwitterへ切り替えます。Xの認証情報やAPIキーは不要ですが、取得対象のポスト識別情報はこれらの外部サービスへ送られます。非公開・削除済みなどのポストは取得できない場合があります。
+投稿情報の取得後、保存先フォルダ直下にあるノートの `post_url`、それがない場合は生成ファイル名の投稿IDで重複を判定します。既存ノートと手編集を保持し、前回取得に失敗したものを含めてメディアを再取得しません。別フォルダに移動した場合や両方の識別情報を取り除いた場合は、同じ投稿でも別ノートが作成されることがあります。既存ノートや添付の一括変更・移行は行いません。
 
-新しいファイル名はポストIDを含みます。同じポストを再保存した場合は既存ノートと手編集を保持し、画像・動画を再取得しません。旧ノートもpost_urlプロパティから同じIDを確認できれば利用します。既存のノート・添付ファイルの一括変更や名前変更は行いません。
+## 通信とプライバシー
+
+保存時は公開投稿の情報を取得するため、アカウント名（または `i`）と投稿IDをHTTPSのGETでFxTwitter（`api.fxtwitter.com`）に送信します。取得に失敗するとvxTwitter（`api.vxtwitter.com`）に切り替えます。入力URLのクエリやフラグメントは送りません。Xの認証情報やAPIキーは不要です。非公開・削除済みなどの投稿は取得できない場合があります。メディア取得を有効にすると、`twimg.com` またはそのサブドメインへメディアのパスとクエリを送ります。通信先には接続元のIPアドレスが伝わります。
+
+設定とタグ履歴はプラグインの `data.json` に保存します。Vaultの内容、手動タグ、テンプレートを投稿取得サービスに送信しません。貼り付け操作でクリップボードを読み、既定では保存後にノートリンクをコピーします。プラグインを無効にすると再試行や後続の保存処理を停止します。開始済みの通信・書き込みは完了する場合があり、作成済みのノートは保持します。
 
 ## インストールと更新
 
 Obsidian **1.7.2以降**が必要です。1.13.0以降ではObsidianの設定検索から各項目を探せます。それ以前の対応バージョンでは、従来の設定画面から同じ項目を設定できます。
 
-Community pluginsからインストールするか、リリースのmain.js、manifest.json、styles.cssを `.obsidian/plugins/x-clipper/` に配置して有効にしてください。起動中にファイルを更新した場合は、プラグインを無効化して再度有効化するか、Obsidianを再起動します。
+Community pluginsから [X Clipper](https://community.obsidian.md/plugins/x-clipper) をインストールして有効にしてください。手動で導入する場合は同一の [GitHubリリース](https://github.com/RyotaUnzai/x-clipper/releases) の `main.js`、`manifest.json`、`styles.css` を `.obsidian/plugins/x-clipper/` に配置します。起動中に更新した場合は、無効化して再度有効化するか、Obsidianを再起動します。
 
 ## 設定
 
@@ -85,7 +89,7 @@ rating: 0
 | post_id、post_url | 文字列のID、正規化した元投稿URL。 |
 | author_name、author_screen_name、author_url | 著者名、ハンドル、URL。 |
 | tags、manual_tags、auto_tags | #なしの結合・手入力・自動抽出タグ配列。 |
-| image_urls、video_urls | 元メディアURL配列。 |
+| image_urls、video_urls | 検証済みのtwimg.comとそのサブドメインのHTTPSメディアURL配列。 |
 | image_paths、video_paths | 保存成功ファイルのVault相対パス配列。 |
 | image_count、video_count | ダウンロードしないものも含む元の件数。 |
 | downloaded_media_count | 保存成功件数。 |
@@ -137,3 +141,9 @@ YAMLではデータ変数を使い、本文用の表示変数は使用できま�
 API形式、YAMLの型・検証、メディア設定の全組み合わせ、既存ノートの保護、FileManagerを使った失敗時の回収、設定移行、クリップボード失敗、タグUI状態を自動検証します。互換性テストでは、副作用のない設定検索用データ生成、新旧設定画面で共通の保存処理、編集ペインの保持、ウィンドウタイマーの停止、Unicodeタグと制御文字も確認します。Obsidian本体、最低対応版、iOS・Androidのメモリ制約、リモート表示は実機確認が別途必要です。
 
 参照：[FxTwitter](https://github.com/FxEmbed/FxEmbed/wiki/Status-Fetch-API)、[vxTwitter](https://github.com/dylanpdx/BetterTwitFix/blob/main/api.md)。
+
+GitHubリリースでは導入用の3ファイルを個別に添付し、タグは `manifest.json` のバージョンと一致させます。先頭に `v` は付けません。
+
+## ライセンス
+
+[MIT](LICENSE)

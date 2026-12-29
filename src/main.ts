@@ -1,6 +1,6 @@
-import { Plugin, Notice, TFile, TFolder, Platform, addIcon, requestUrl, parseYaml } from "obsidian";
+import { Plugin, Notice, TFile, TFolder, Platform, addIcon, requestUrl, removeIcon } from "obsidian";
 import type { WorkspaceLeaf } from "obsidian";
-import { X_ICON_ID, X_ICON_SVG, normalizeSettings, normalizeFolder, normalizeTags, parseManualTags, extractTags, record, isValidTag, stripControlCharacters } from "./constants";
+import { X_ICON_ID, X_ICON_SVG, normalizeSettings, normalizeFolder, normalizeTags, parseManualTags, extractTags, isValidTag, stripControlCharacters } from "./constants";
 import type { XClipperSettings } from "./constants";
 import { XClipperSettingTab } from "./settings-tab";
 import { ClipPostModal } from "./modal";
@@ -11,19 +11,34 @@ import { errorMessage } from "./types";
 import type { PostData } from "./types";
 import { TEMPLATE_EDITOR_VIEW, TemplateEditorModal, TemplateEditorView } from "./template-editor";
 import { registerMediaSizing } from "./media-size";
+import { cleanup, findExisting, savePostAsNote } from "./note-storage";
+import type { CreatedFile, CreatedFolder } from "./note-storage";
+
+type TemplateSettings = Pick<XClipperSettings, "templateMode" | "noteTemplate" | "frontmatterTemplate">;
+
+function checkActive(signal: AbortSignal): void {
+	if (signal.aborted) throw new Error("X Clipper was disabled.");
+}
 
 export default class XClipperPlugin extends Plugin {
 	settings = normalizeSettings(undefined);
 	private settingsWrite: Promise<void> = Promise.resolve();
 	private readonly inProgress = new Set<string>();
+	private readonly pendingFolders: CreatedFolder[] = [];
 	private templateModal?: TemplateEditorModal;
+	private lifecycle = new AbortController();
+	private readonly clipModals = new Set<ClipPostModal>();
 	private openingEditor = false;
 
 	async onload(): Promise<void> {
+		if (this.lifecycle.signal.aborted) this.lifecycle = new AbortController();
+		const { signal } = this.lifecycle;
 		await this.loadSettings();
+		if (signal.aborted) return;
 		registerMediaSizing(this);
 		this.registerView(TEMPLATE_EDITOR_VIEW, (leaf) => new TemplateEditorView(leaf, this));
 		addIcon(X_ICON_ID, X_ICON_SVG);
+		this.register(() => removeIcon(X_ICON_ID));
 		this.addRibbonIcon(X_ICON_ID, "Clip post", () => this.openClipPostModal());
 		this.addCommand({ id: "clip-post", name: "Clip post", callback: () => this.openClipPostModal() });
 		this.addCommand({ id: "edit-note-template", name: "Edit note template", callback: () => { void this.openTemplateEditor(); } });
@@ -33,6 +48,7 @@ export default class XClipperPlugin extends Plugin {
 	async openTemplateEditor(): Promise<void> {
 		if (this.openingEditor) return;
 		this.openingEditor = true;
+		const { signal } = this.lifecycle;
 		let leaf: WorkspaceLeaf | undefined;
 		try {
 			const existing = this.app.workspace.getLeavesOfType(TEMPLATE_EDITOR_VIEW)[0];
@@ -40,10 +56,11 @@ export default class XClipperPlugin extends Plugin {
 			if (Platform.isDesktopApp) {
 				leaf = this.app.workspace.openPopoutLeaf({ size: { width: 1400, height: 950 } });
 				await leaf.setViewState({ type: TEMPLATE_EDITOR_VIEW, active: true });
-				await this.app.workspace.revealLeaf(leaf);
+				if (!signal.aborted) await this.app.workspace.revealLeaf(leaf);
 				return;
 			}
 		} catch {
+			if (signal.aborted) return;
 			leaf?.detach();
 			new Notice("A separate window is unavailable; opening the template editor in a dialog.");
 		} finally { this.openingEditor = false; }
@@ -52,11 +69,16 @@ export default class XClipperPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		this.lifecycle.abort();
+		for (const modal of this.clipModals) modal.close();
 		this.templateModal?.close();
+		this.templateModal = undefined;
 	}
 
 	async loadSettings(): Promise<void> {
+		const { signal } = this.lifecycle;
 		const saved: unknown = await this.loadData();
+		if (signal.aborted) return;
 		this.settings = normalizeSettings(saved);
 		if (JSON.stringify(saved) !== JSON.stringify(this.settings)) {
 			try { await this.saveSettings(); }
@@ -64,9 +86,17 @@ export default class XClipperPlugin extends Plugin {
 		}
 	}
 
-	async saveSettings(): Promise<void> {
+	async saveSettings(template?: TemplateSettings): Promise<void> {
+		const { signal } = this.lifecycle;
 		const snapshot: XClipperSettings = JSON.parse(JSON.stringify(this.settings)) as XClipperSettings;
-		const write = this.settingsWrite.catch(() => undefined).then(() => this.saveData(snapshot));
+		const write = this.settingsWrite.catch(() => undefined).then(async () => {
+			checkActive(signal);
+			// Earlier template writes may have succeeded or failed since this snapshot.
+			const { templateMode, noteTemplate, frontmatterTemplate } = template ?? this.settings;
+			const fields = { templateMode, noteTemplate, frontmatterTemplate };
+			await this.saveData({ ...snapshot, ...fields });
+			if (template && !signal.aborted) Object.assign(this.settings, fields);
+		});
 		this.settingsWrite = write;
 		await write;
 	}
@@ -90,40 +120,31 @@ export default class XClipperPlugin extends Plugin {
 	}
 
 	openClipPostModal(): void {
-		new ClipPostModal(this.app, (url, open, tags) => this.clipPost(url, open, tags), this.settings.openAfterSave, this.getTopRecentTags(), this.settings.lastManualTags).open();
+		const { signal } = this.lifecycle;
+		const modal = new ClipPostModal(this.app, async (url, open, tags) => {
+			if (signal.aborted) return;
+			try { await this.clipPost(url, open, tags); }
+			catch (error) { if (!signal.aborted) throw error; }
+		}, this.settings.openAfterSave, this.getTopRecentTags(), this.settings.lastManualTags, () => this.clipModals.delete(modal));
+		this.clipModals.add(modal);
+		modal.open();
 	}
 
-	async ensureFolderExists(path: string, created: TFolder[]): Promise<void> {
+	async ensureFolderExists(path: string, created: CreatedFolder[], signal = this.lifecycle.signal): Promise<void> {
 		const folder = normalizeFolder(path);
 		if (!folder) return;
 		let current = "";
 		for (const part of folder.split("/")) {
+			checkActive(signal);
 			current = current ? `${current}/${part}` : part;
 			const existing = this.app.vault.getAbstractFileByPath(current);
 			if (existing) {
 				if (!(existing instanceof TFolder)) throw new Error(`A file already occupies the folder path: ${current}`);
 				continue;
 			}
-			try { created.push(await this.app.vault.createFolder(current)); }
+			try { created.push({ folder: await this.app.vault.createFolder(current), path: current }); }
 			catch (error) { if (!(this.app.vault.getAbstractFileByPath(current) instanceof TFolder)) throw error; }
 		}
-	}
-
-	private async cleanup(files: TFile[], folders: TFolder[]): Promise<void> {
-		let failures = 0;
-		for (const file of files) {
-			try {
-				// Only delete the exact object created by this operation, never a replacement.
-				const referenced = Object.values(this.app.metadataCache.resolvedLinks || {}).some((targets) => Object.prototype.hasOwnProperty.call(targets, file.path));
-				if (!referenced && this.app.vault.getAbstractFileByPath(file.path) === file) await this.app.fileManager.trashFile(file);
-			} catch { failures++; }
-		}
-		for (const folder of [...folders].reverse()) {
-			try {
-				if (this.app.vault.getAbstractFileByPath(folder.path) === folder && folder.children.length === 0) await this.app.fileManager.trashFile(folder);
-			} catch { failures++; }
-		}
-		if (failures) new Notice("Some newly created attachments or empty folders could not be cleaned up.");
 	}
 
 	private fileName(post: PostData): string {
@@ -131,58 +152,26 @@ export default class XClipperPlugin extends Plugin {
 		return `${clean(post.authorName, 60) || "Unknown"} - ${clean(post.text, 20) || "post"} (${post.id}).md`;
 	}
 
-	private async findExisting(post: PostData, folder: string): Promise<TFile | undefined> {
-		const legacyClean = (value: string): string => value.replace(/[\r\n]+/g, " ").replace(/\p{Extended_Pictographic}[\uFE00-\uFE0F\u20E3]?(?:\u200D\p{Extended_Pictographic}[\uFE00-\uFE0F\u20E3]?)*/gu, "");
-		const legacySafe = (value: string): string => value.replace(/[^a-zA-Z0-9\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF ]/g, "").replace(/\s+/g, " ").trim();
-		const legacyName = `${legacySafe(legacyClean(post.authorName)) || "unknown"} - ${legacySafe(legacyClean(post.text).substring(0, 30)).substring(0, 20) || "post"}....md`;
-		const idSuffix = new RegExp(`\\(${post.id}\\)(?: \\d+)?\\.md$`);
-		for (const file of this.app.vault.getMarkdownFiles()) {
-			if (file.parent?.path !== (folder || "/")) continue;
-			const metadata: unknown = this.app.metadataCache.getFileCache(file)?.frontmatter;
-			let url = record(metadata).post_url;
-			if (typeof url !== "string" && (idSuffix.test(file.name) || file.name === legacyName)) {
-				const content = await this.app.vault.cachedRead(file);
-				const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-				if (match) { try { url = record(parseYaml(match[1]) as unknown).post_url; } catch { /* Preserve malformed legacy notes. */ } }
-			}
-			if (typeof url === "string") {
-				if (parsePostUrl(url)?.statusId === post.id) return file;
-			} else if (idSuffix.test(file.name)) return file;
-		}
-		return undefined;
-	}
-
-	private async savePostAsNote(post: PostData, folder: string, content: string): Promise<TFile> {
-		const name = this.fileName(post);
-		for (let suffix = 0; suffix < 100; suffix++) {
-			const fileName = suffix ? `${name.slice(0, -3)} ${suffix}.md` : name;
-			const path = folder ? `${folder}/${fileName}` : fileName;
-			if (this.app.vault.getAbstractFileByPath(path)) continue;
-			try { return await this.app.vault.create(path, content); }
-			catch (error) { if (!this.app.vault.getAbstractFileByPath(path)) throw error; }
-		}
-		throw new Error("Could not find an unused note filename");
-	}
-
-	private async afterSave(file: TFile, settings: XClipperSettings, shouldOpen: boolean): Promise<void> {
-		if (settings.copyPathToClipboard) {
+	private async afterSave(file: TFile, settings: XClipperSettings, shouldOpen: boolean, signal: AbortSignal): Promise<void> {
+		if (!signal.aborted && settings.copyPathToClipboard) {
 			try { await navigator.clipboard.writeText(`[[${file.path.slice(0, -3)}]]`); }
 			catch { new Notice("Note saved, but its link could not be copied to the clipboard."); }
 		}
-		if (shouldOpen) {
+		if (!signal.aborted && shouldOpen) {
 			try { await this.app.workspace.getLeaf().openFile(file); }
 			catch { new Notice("Note saved, but it could not be opened."); }
 		}
 	}
 
 	async clipPost(url: string, shouldOpen: boolean, tags: string): Promise<void> {
+		const { signal } = this.lifecycle;
+		checkActive(signal);
 		const reference = parsePostUrl(url);
 		if (!reference) throw new Error("Enter a valid X/Twitter post URL.");
 		const manualTags = parseManualTags(tags);
 		if (this.inProgress.has(reference.statusId)) throw new Error("This post is already being saved.");
 		this.inProgress.add(reference.statusId);
-		const folders: TFolder[] = [];
-		let createdFiles: TFile[] = [];
+		let createdFiles: CreatedFile[] = [];
 		let committed = false;
 		try {
 			let settings: XClipperSettings = { ...this.settings, postsFolder: normalizeFolder(this.settings.postsFolder) };
@@ -196,30 +185,42 @@ export default class XClipperPlugin extends Plugin {
 				compiled = compileTemplates(settings);
 			}
 			new Notice("Fetching post data...");
-			const post = await fetchPostData(reference, (apiUrl) => requestUrl({ url: apiUrl, method: "GET", throw: false }));
-			const existing = await this.findExisting(post, settings.postsFolder);
+			const post = await fetchPostData(reference, (apiUrl) => requestUrl({ url: apiUrl, method: "GET", throw: false }), undefined, signal);
+			checkActive(signal);
+			const existing = await findExisting(this.app, post, settings.postsFolder);
+			checkActive(signal);
 			if (existing) {
 				new Notice("This post is already saved. The existing note was kept unchanged.");
-				await this.afterSave(existing, settings, shouldOpen);
+				await this.afterSave(existing, settings, shouldOpen, signal);
 				return;
 			}
-			await this.ensureFolderExists(settings.postsFolder, folders);
-			const batch = await downloadMedia(post, settings, this.app.vault, (path) => this.ensureFolderExists(path, folders));
+			await this.ensureFolderExists(settings.postsFolder, this.pendingFolders, signal);
+			const batch = await downloadMedia(post, settings, this.app.vault, (path) => this.ensureFolderExists(path, this.pendingFolders, signal), undefined, signal);
 			createdFiles = batch.createdFiles;
+			checkActive(signal);
+			if (createdFiles.some(({ file, path }) => file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file)) {
+				throw new Error("An attachment changed while saving. Please try again.");
+			}
 			const autoTags = extractTags(post.text);
 			const content = renderNote({ post, media: batch.items, manualTags, autoTags, savedAt: new Date() }, settings, compiled);
-			const file = await this.savePostAsNote(post, settings.postsFolder, content);
+			const file = await savePostAsNote(this.app.vault, this.fileName(post), settings.postsFolder, content, signal);
 			committed = true;
+			if (signal.aborted) return;
 			const count = (status: "downloaded" | "skipped" | "failed"): number => batch.items.filter((item) => item.status === status).length;
 			new Notice(`Post saved. Media: ${count("downloaded")} downloaded, ${count("skipped")} skipped, ${count("failed")} failed.`);
 			const errors = batch.items.filter((item) => item.status === "failed").map((item) => `${item.kind} ${item.index}: ${item.error}`);
 			if (errors.length) new Notice(`Some media could not be saved. ${errors.join("; ")}`);
 			try { await this.recordTagHistory(manualTags, autoTags); }
 			catch { new Notice("Note saved, but tag history could not be saved."); }
-			await this.afterSave(file, settings, shouldOpen);
+			await this.afterSave(file, settings, shouldOpen, signal);
 		} finally {
-			await this.cleanup(committed ? [] : createdFiles, folders);
-			this.inProgress.delete(reference.statusId);
+			let failures = 0;
+			try {
+				if (!committed) failures = await cleanup(this.app, createdFiles, []);
+			} finally { this.inProgress.delete(reference.statusId); }
+			// A different clip may still need an empty folder while waiting for media.
+			if (!this.inProgress.size) failures += await cleanup(this.app, [], this.pendingFolders.splice(0));
+			if (failures) new Notice("Some newly created attachments or empty folders could not be cleaned up.");
 		}
 	}
 }

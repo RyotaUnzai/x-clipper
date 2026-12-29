@@ -56,6 +56,7 @@ export class TemplateEditor extends Component {
 	private valid = false;
 	private timer?: number;
 	private previewOwner?: Component;
+	private pendingOwner?: Component;
 	private bodyInput!: TextAreaComponent;
 	private yamlInput!: TextAreaComponent;
 	private saveButton!: ButtonComponent;
@@ -147,9 +148,16 @@ export class TemplateEditor extends Component {
 		void this.refreshPreview();
 	}
 
-	private schedulePreview(): void {
+	private invalidatePreview(): void {
 		this.sequence++;
+		this.pendingOwner?.unload();
+		this.pendingOwner = undefined;
 		if (this.timer !== undefined) window.clearTimeout(this.timer);
+		this.timer = undefined;
+	}
+
+	private schedulePreview(): void {
+		this.invalidatePreview();
 		this.valid = false;
 		this.saveButton.setDisabled(true);
 		this.feedback.setText("Updating preview...");
@@ -157,9 +165,9 @@ export class TemplateEditor extends Component {
 	}
 
 	async refreshPreview(): Promise<void> {
-		if (this.timer !== undefined) { window.clearTimeout(this.timer); this.timer = undefined; }
-		const sequence = ++this.sequence;
 		if (this.closed) return;
+		this.invalidatePreview();
+		const sequence = this.sequence;
 		let owner: Component | undefined;
 		try {
 			const settings = this.draft();
@@ -174,10 +182,11 @@ export class TemplateEditor extends Component {
 			} else {
 				owner = new Component();
 				owner.load();
+				this.pendingOwner = owner;
 				await MarkdownRenderer.render(this.app, preparePreviewMarkdown(content, sample), stage, `${settings.postsFolder ? settings.postsFolder + "/" : ""}__template_preview__.md`, owner);
+				if (sequence !== this.sequence || this.closed) return;
 				sizePreviewPlaceholders(stage);
 			}
-			if (sequence !== this.sequence || this.closed) { owner?.unload(); return; }
 			this.previewOwner?.unload();
 			this.previewOwner = owner;
 			this.previewEl.replaceChildren(stage);
@@ -190,8 +199,8 @@ export class TemplateEditor extends Component {
 			this.valid = true;
 			this.feedback.setText(this.signature() === this.savedSignature ? "Preview is up to date. No unsaved changes." : "Preview is up to date. Unsaved changes.");
 		} catch (error) {
-			owner?.unload();
 			if (sequence !== this.sequence || this.closed) return;
+			owner?.unload();
 			this.previewOwner?.unload();
 			this.previewOwner = undefined;
 			this.previewEl.empty();
@@ -199,13 +208,15 @@ export class TemplateEditor extends Component {
 			this.valid = false;
 			this.feedback.setText(`Invalid template: ${errorMessage(error)}`);
 		} finally {
-			if (sequence === this.sequence && !this.closed) this.saveButton.setDisabled(!this.valid || this.saving);
+			if (sequence === this.sequence && !this.closed) {
+				this.pendingOwner = undefined;
+				this.saveButton.setDisabled(!this.valid || this.saving);
+			}
 		}
 	}
 
 	async save(): Promise<void> {
 		if (this.saving || this.closed) return;
-		const previous = { templateMode: this.plugin.settings.templateMode, noteTemplate: this.plugin.settings.noteTemplate, frontmatterTemplate: this.plugin.settings.frontmatterTemplate };
 		try {
 			const settings = this.draft();
 			this.validate(settings);
@@ -214,10 +225,11 @@ export class TemplateEditor extends Component {
 			this.resetButton.setDisabled(true);
 			this.bodyInput.setDisabled(true);
 			this.yamlInput.setDisabled(true);
-			this.plugin.settings.templateMode = settings.templateMode;
-			this.plugin.settings.noteTemplate = settings.noteTemplate;
-			this.plugin.settings.frontmatterTemplate = settings.frontmatterTemplate;
-			await this.plugin.saveSettings();
+			await this.plugin.saveSettings({
+				templateMode: settings.templateMode,
+				noteTemplate: settings.noteTemplate,
+				frontmatterTemplate: settings.frontmatterTemplate,
+			});
 			this.savedSignature = JSON.stringify([settings.noteTemplate, settings.frontmatterTemplate]);
 			if (!this.closed) {
 				const unusedMedia = (settings.downloadImages || settings.downloadVideos) && !/(?:\{\{\s*(?:media|images|videos|image_paths|video_paths)(?:\s+[^{}]*)?\s*\}\}|\[\s*(?:media|images|videos|image_paths|video_paths)(?:\s+[^\]\r\n]*)?\s*\])/.test(settings.noteTemplate + "\n" + settings.frontmatterTemplate);
@@ -227,7 +239,6 @@ export class TemplateEditor extends Component {
 				catch (error) { new Notice(`Template saved, but the editor could not be closed: ${errorMessage(error)}`); }
 			}
 		} catch (error) {
-			Object.assign(this.plugin.settings, previous);
 			if (!this.closed) this.feedback.setText(`Template not saved: ${errorMessage(error)}`);
 		} finally {
 			this.saving = false;
@@ -242,9 +253,9 @@ export class TemplateEditor extends Component {
 
 	onunload(): void {
 		this.closed = true;
-		this.sequence++;
-		if (this.timer !== undefined) { window.clearTimeout(this.timer); this.timer = undefined; }
+		this.invalidatePreview();
 		this.previewOwner?.unload();
+		this.previewOwner = undefined;
 		this.container.empty();
 	}
 }
@@ -260,12 +271,12 @@ export class TemplateEditorView extends ItemView {
 		this.editor.load();
 		return Promise.resolve();
 	}
-	onClose(): Promise<void> { this.editor?.unload(); return Promise.resolve(); }
+	onClose(): Promise<void> { this.editor?.unload(); this.editor = undefined; return Promise.resolve(); }
 }
 
 export class TemplateEditorModal extends Modal {
 	private editor?: TemplateEditor;
 	constructor(app: App, private plugin: XClipperPlugin) { super(app); this.setTitle("X Clipper template"); this.modalEl.classList.add("x-clipper-template-modal"); }
 	onOpen(): void { this.editor = new TemplateEditor(this.app, this.plugin, this.contentEl, () => this.close()); this.editor.load(); }
-	onClose(): void { this.editor?.unload(); }
+	onClose(): void { this.editor?.unload(); this.editor = undefined; }
 }
