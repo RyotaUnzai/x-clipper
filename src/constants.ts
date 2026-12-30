@@ -1,3 +1,9 @@
+export const GALLERY_ICON_ID = "x-clipper-gallery-icon";
+export const GALLERY_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+	<rect x="23" y="10" width="67" height="65" rx="8"/>
+	<circle cx="43" cy="30" r="5" fill="currentColor" stroke="none"/>
+	<path d="M24 62l16-15 12 11 18-20 19 19M10 28v53a9 9 0 0 0 9 9h54"/>
+</svg>`;
 export const X_ICON_ID = "x-clipper-logo";
 export const X_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="currentColor"><path d="M58.17 43.09 79.7 18h-5.1L55.9 40.08 41.82 18H24l22.58 32.87L24 76.84h5.1l19.74-22.95L63.18 76.84H81L58.17 43.09ZM51.38 51.57l-2.29-3.27L31.34 21.5h7.83l14.69 21.01 2.29 3.27 19.09 27.31h-7.83L51.38 51.57Z"/></svg>`;
 
@@ -34,7 +40,13 @@ const LEGACY_DEFAULT_FRONTMATTER_TEMPLATE = DEFAULT_FRONTMATTER_TEMPLATE.replace
 
 export interface TagHistoryEntry { manual: string[]; auto: string[]; all: string[]; }
 export type SkippedMediaMode = "omit" | "links" | "remote";
+export const GALLERY_SIZES = [12, 24, 48, 96];
 export interface XClipperSettings {
+	galleryAutoLoad: boolean;
+	galleryInitialSize: number;
+	galleryBatchSize: number;
+	galleryRememberPosition: boolean;
+	galleryHover: boolean;
 	settingsVersion: number;
 	postsFolder: string;
 	copyPathToClipboard: boolean;
@@ -49,6 +61,7 @@ export interface XClipperSettings {
 	frontmatterTemplate: string;
 }
 export const DEFAULT_SETTINGS: XClipperSettings = {
+	galleryAutoLoad: true, galleryInitialSize: 24, galleryBatchSize: 24, galleryRememberPosition: true, galleryHover: true,
 	settingsVersion: 1, postsFolder: "X_Posts", copyPathToClipboard: true, openAfterSave: false,
 	recentTagHistory: [], lastManualTags: [], downloadImages: true, downloadVideos: true,
 	skippedMediaMode: "links", templateMode: "default", noteTemplate: DEFAULT_NOTE_TEMPLATE,
@@ -106,9 +119,12 @@ export function normalizeSettings(value: unknown): XClipperSettings {
 		const value = raw[key];
 		return typeof value === "boolean" ? value : fallback;
 	};
+	const size = (value: unknown): number => typeof value === "number" && GALLERY_SIZES.includes(value) ? value : 24;
 	const last = history[history.length - 1];
 	return {
 		...raw, settingsVersion: 1, postsFolder: folder,
+		galleryAutoLoad: bool("galleryAutoLoad", true), galleryInitialSize: size(raw.galleryInitialSize), galleryBatchSize: size(raw.galleryBatchSize),
+		galleryRememberPosition: bool("galleryRememberPosition", true), galleryHover: bool("galleryHover", true),
 		copyPathToClipboard: bool("copyPathToClipboard", true), openAfterSave: bool("openAfterSave", false), recentTagHistory: history,
 		lastManualTags: normalizeTags(Array.isArray(raw.lastManualTags) ? strings(raw.lastManualTags) : last?.manual || []).filter(isValidTag),
 		downloadImages: bool("downloadImages", true), downloadVideos: bool("downloadVideos", true),

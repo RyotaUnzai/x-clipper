@@ -2,13 +2,55 @@
 
 Save X (Twitter) posts as Obsidian notes, with optional local images and videos.
 
-[日本語](README.ja.md)
+[日本語](README.ja.md) · [What’s new in 1.5.0](CHANGELOG.md)
 
 ![Clip post dialog with URL and tag fields](./assets/clip_post_dialog.png)
 
 Paste a post URL using the ribbon's X icon or the **Clip post** command. Add space-separated tags, choose whether to open the note, then select **Clip post**. A failed save keeps the dialog's input. Closing the dialog does not cancel an active save.
 
 The plugin checks for duplicates directly inside the selected posts folder after fetching the post. It compares the post ID in the `post_url` property or, if unavailable, the ID in a generated filename. It preserves existing notes and skips downloading their media again, including previously failed downloads. Moving a note outside that folder or removing both identifiers can lead to another copy. Existing notes and attachments are never bulk-renamed or migrated.
+
+## Gallery and search
+
+Click the **Open gallery** image icon on the ribbon or run **X Clipper: Open gallery** from the command palette. This opens a dedicated tab or returns to it if already open. The gallery lists clips directly inside **Posts folder**. If the folder setting is empty, only notes at the vault root are included. It recognizes a valid X or Twitter `post_url` (including the legacy `tweet_url` field) or a generated note name containing the post ID. A renamed note without that property may no longer be recognized.
+
+### Browse posts and media
+
+- **All posts** opens by default with one card per note. For mixed posts, local images (including animated GIFs) take priority as the cover. Animations stored as MP4 appear as videos. **Text** shows notes with no local image or video references. Switch between **Thumbnails** and **List** (up to five lines of text) without losing the active filters.
+- The underlined tabs reflect the current search and tag filters. All posts and Text count posts. Media, Images, Videos and Missing count attachments.
+- **Media** shows local image and video embeds together with files listed in `image_paths` and `video_paths`. Each file appears once per note. Choose **Images** or **Videos** to filter the grid.
+- **Missing** lists unresolved local image and video references. Remote embeds and unreferenced attachments are excluded.
+- Hover over a video thumbnail for a muted loop. Move the pointer away to return to the initial frame. Select a video marked ▶ and press Play in the details pane. MP4, WebM and MOV playback depends on device and codec support. **Open video** opens the file in a separate tab.
+- Select an image to see a preview, author, post text, tags and save date on the right. Use the thumbnails below the preview to switch images from the same post. Click the large preview to open the image file in a separate tab. In panes up to 680px wide, details fill the pane. Select **Back to gallery** to return.
+- Sort by save date (file creation time if unavailable). Use **Open note** or **View on X** to visit the source.
+- Drag either divider or focus it and use the arrow keys. Widths are saved locally. Double-click a divider to reset it.
+
+### Search by tag and text
+
+- Tag chips in the left sidebar show each tag and its post count. **Find tags** filters the sidebar. **Group by prefix** groups nested tags such as `art/3d` under `art`. In narrow panes use **Tags** and **Done** to open and close the sidebar.
+- Select tags for exact matches or type a prefix such as `#hou`. **AND** requires every tag condition and **OR** requires any of them. Tags come from both properties and inline tags.
+- Space-separated text terms must all match. Try `#Houdini particle` or `#UE5 lighting`. Search covers note text, author, note name, tags, post URL and media filename. A filename match selects only the matching files. Search ignores case and normalizes full-width characters.
+
+### Replace tags in multiple notes
+
+**Replace tag** includes posts hidden by the current filters. There is no bulk undo.
+
+1. In **Edit**, choose the source and destination tags. Select **Tags property**, **Inline tags**, or both.
+2. **New tag** displays the `#` prefix automatically. Focus the field to see up to ten frequently used gallery tags, excluding the source. Typing prioritizes prefix matches over other matches. Click a suggestion or use the arrow keys and Enter. You can also type a new tag or paste one including `#`.
+3. Notes identified by a post URL start selected. Uncheck any you want to exclude. **Filename only** matches require individual selection, even when using **Select verified**.
+4. In **Review**, check the file paths and locations to update. **Back** keeps your selection. Confirm with **Replace in …** and check the updated count and skipped notes in **Done**.
+
+Matching ignores case and requires the whole tag. Replacing `#art` leaves `#art/3d` and `#artist` intact. The plugin skips unsupported formats, inconsistent tag boundaries, moved notes and notes changed after review. Closing the dialog during replacement leaves completed edits in place.
+
+### Loading and scrolling
+
+Both **Thumbnails** and **List** start with 24 results and append 24 more as you approach the bottom. The footer shows the loaded and total counts. Turn off **Gallery infinite scroll** to use **Load more** manually. **Gallery initial items** and **Gallery items per load** can each be set to 12, 24, 48, or 96.
+
+The loaded count includes results outside the viewport. The gallery renders nearby cards on demand and releases distant video previews. The selected post stays open in the details pane as you scroll.
+
+**Remember gallery scroll position** keeps separate positions for each tab and layout when browsing unfiltered results in newest-first order. Reopening the gallery restores the **All posts** thumbnail position. **Gallery video hover previews** controls muted playback on hover.
+
+The gallery uses Obsidian's metadata cache while open. Recent edits can take a moment to appear. The gallery reads Markdown notes for visible excerpts and text searches from the vault. The gallery writes no index, makes no requests to X or the post APIs, and uses only local media previews. Following **View on X** opens the external site.
 
 ## Network and privacy
 
@@ -20,7 +62,9 @@ The plugin stores settings and tag history in its local `data.json`. It does not
 
 Requires Obsidian **1.7.2 or later**. On Obsidian 1.13.0+, plugin settings appear in settings search. Earlier supported versions use the same settings through the legacy settings page.
 
-Install [X Clipper](https://community.obsidian.md/plugins/x-clipper) from Community plugins and enable it. For manual installation, copy `main.js`, `manifest.json` and `styles.css` from the same [GitHub release](https://github.com/RyotaUnzai/x-clipper/releases) into `.obsidian/plugins/x-clipper/`. After replacing a running plugin, disable and re-enable it or restart Obsidian.
+Install [X Clipper](https://community.obsidian.md/plugins/x-clipper) from Community plugins and enable it. For manual installation, copy `main.js`, `manifest.json` and `styles.css` from the same [GitHub release](https://github.com/RyotaUnzai/x-clipper/releases) into `.obsidian/plugins/x-clipper/`.
+
+For ZIP installation, extract `x-clipper1.5.0.zip` and place the inner `x-clipper` folder in your vault’s `.obsidian/plugins/` directory. To upgrade, replace the three installation files and keep your existing `data.json`. **Disable and re-enable X Clipper or restart Obsidian to load the updated code.**
 
 ## Settings
 
@@ -138,7 +182,7 @@ The editor uses one preview note with generic landscape and portrait cards. They
 
 Development requires Node.js 20.19+, 22.13+, or 24+. Use `npm ci`, `npm test`, `npm run lint`, and `npm run build`. Tests run in memory with Obsidian API stand-ins. They do not access X, write notes, or change user settings. Production adds no new runtime dependencies. Lint runs the official `eslint-plugin-obsidianmd` recommended rules with type information and fails on warnings as well as errors. It is read-only; use `npm run lint:fix` explicitly for fixes. Build writes main.js and an unpacked Release directory; release.mjs does not create a ZIP.
 
-Automated coverage includes both API formats, template validation and YAML types, all download/skip combinations, note preservation, rollback through FileManager, settings migration, clipboard failures and tag UI state. Compatibility tests also cover settings-search indexing without side effects, shared legacy/declarative persistence, retained editor leaves, window-timer cleanup, Unicode tags and control characters. Native Obsidian behavior, the minimum supported app version, mobile memory limits and remote rendering still require device testing.
+Automated coverage includes gallery search, virtual scrolling, tag replacement, both API formats, template validation and YAML types, all download/skip combinations, note preservation, rollback through FileManager, settings migration, clipboard failures and tag UI state. Compatibility tests also cover settings-search indexing without side effects, shared legacy/declarative persistence, retained editor leaves, window-timer cleanup, Unicode tags and control characters. Native Obsidian behavior, the minimum supported app version, mobile memory limits and remote rendering still require device testing.
 
 API references: [FxTwitter](https://github.com/FxEmbed/FxEmbed/wiki/Status-Fetch-API), [vxTwitter](https://github.com/dylanpdx/BetterTwitFix/blob/main/api.md).
 

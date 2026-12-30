@@ -33,7 +33,9 @@ test('settings search indexing creates no controls, writes, or editor windows', 
 	const tab = new h.XClipperSettingTab(h.app, plugin), definitions = tab.getSettingDefinitions();
 	assert.deepEqual(plain(definitions.map(d => d.name)), [
 		'Posts folder', 'Copy note link to clipboard', 'Open saved note after saving',
-		'Download images', 'Download videos', 'Media when downloading is disabled', 'Note template',
+		'Download images', 'Download videos', 'Media when downloading is disabled',
+		'Gallery infinite scroll', 'Remember gallery scroll position', 'Gallery video hover previews',
+		'Gallery initial items', 'Gallery items per load', 'Note template',
 	]);
 	assert.equal(h.widgets.length, 0); assert.equal(plugin.savedData, undefined); assert.equal(h.operations.length, 0);
 });

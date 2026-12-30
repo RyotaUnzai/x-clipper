@@ -1,7 +1,7 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type { SettingDefinitionItem } from "obsidian";
 import type XClipperPlugin from "./main";
-import { normalizeFolder } from "./constants";
+import { GALLERY_SIZES, normalizeFolder } from "./constants";
 import { errorMessage } from "./types";
 
 export class XClipperSettingTab extends PluginSettingTab {
@@ -25,7 +25,11 @@ export class XClipperSettingTab extends PluginSettingTab {
 						text.inputEl.addEventListener("blur", () => {
 							try {
 								folder = normalizeFolder(folder);
-								if (folder !== this.plugin.settings.postsFolder) { this.plugin.settings.postsFolder = folder; void this.persist(); }
+								if (folder !== this.plugin.settings.postsFolder) {
+									this.plugin.settings.postsFolder = folder;
+									this.plugin.updateGallerySettings();
+									void this.persist();
+								}
 							} catch (error) { new Notice(errorMessage(error)); folder = this.plugin.settings.postsFolder; }
 							text.setValue(folder);
 						});
@@ -53,6 +57,34 @@ export class XClipperSettingTab extends PluginSettingTab {
 						}));
 				},
 			},
+			...([
+				["galleryAutoLoad", "Gallery infinite scroll", "Load more results near the bottom. Turn off to use the Load more button."],
+				["galleryRememberPosition", "Remember gallery scroll position", "Remember browsing positions and restore the default gallery when reopened."],
+				["galleryHover", "Gallery video hover previews", "Play muted previews when hovering over video thumbnails."],
+			] as const).map(([key, name, desc]) => ({
+				name, desc,
+				render: (setting: Setting): void => {
+					setting.addToggle(toggle => toggle.setValue(this.plugin.settings[key]).onChange(async value => {
+						this.plugin.settings[key] = value;
+						this.plugin.updateGallerySettings();
+						await this.persist();
+					}));
+				},
+			})),
+			...([["galleryInitialSize", "Gallery initial items"], ["galleryBatchSize", "Gallery items per load"]] as const).map(([key, name]) => ({
+				name,
+				render: (setting: Setting): void => {
+					setting.addDropdown(dropdown => {
+						for (const size of GALLERY_SIZES) dropdown.addOption(String(size), String(size));
+						dropdown.setValue(String(this.plugin.settings[key])).onChange(async value => {
+							if (!GALLERY_SIZES.includes(Number(value))) return;
+							this.plugin.settings[key] = Number(value);
+							this.plugin.updateGallerySettings();
+							await this.persist();
+						});
+					});
+				},
+			})),
 			{
 				name: "Note template", desc: "Open the two-pane editor to edit Markdown and YAML with a live preview. Desktop opens a separate window; mobile uses a full-size dialog. Frontmatter remains at the top of the note.",
 				render: (setting) => {

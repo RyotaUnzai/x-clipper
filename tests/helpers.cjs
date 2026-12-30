@@ -5,7 +5,7 @@ const esbuild = require('esbuild');
 // production uses Obsidian's own YAML functions and adds no YAML dependency.
 const yaml = require(require.resolve('js-yaml', { paths: [path.dirname(require.resolve('eslint/package.json'))] }));
 const bundle = esbuild.buildSync({
-	stdin: { contents: 'export * from "./src/constants"; export * from "./src/note-storage"; export * from "./src/post-source"; export * from "./src/media"; export * from "./src/media-size"; export * from "./src/note-template"; export * from "./src/template-editor"; export { default as Plugin } from "./src/main"; export { ClipPostModal } from "./src/modal"; export { XClipperSettingTab } from "./src/settings-tab";', resolveDir: path.resolve(__dirname, '..') },
+	stdin: { contents: 'export * from "./src/constants"; export * from "./src/gallery-source"; export * from "./src/gallery-replace"; export * from "./src/gallery-search"; export * from "./src/gallery-view"; export * from "./src/gallery-masonry"; export * from "./src/note-storage"; export * from "./src/post-source"; export * from "./src/media"; export * from "./src/media-size"; export * from "./src/note-template"; export * from "./src/template-editor"; export { default as Plugin } from "./src/main"; export { ClipPostModal } from "./src/modal"; export { XClipperSettingTab } from "./src/settings-tab";', resolveDir: path.resolve(__dirname, '..') },
 	bundle: true, write: false, format: 'cjs', platform: 'node', external: ['obsidian'],
 }).outputFiles[0].text;
 
@@ -13,15 +13,26 @@ function harness() {
 	const notices = [], widgets = [], renderCalls = [];
 	class Element {
 		constructor() {
-			this.children = []; this.classes = new Set(); this.events = {}; this.attributes = {};
+			this.clientHeight = 6000; this.clientWidth = 640; this.children = []; this.classes = new Set(); this.events = {}; this.attributes = {};
 			this.ownerDocument = { adoptNode: node => { node.ownerDocument = this.ownerDocument; return node; } };
 			this.classList = { add: (...names) => names.forEach(n => this.classes.add(n)), remove: (...names) => names.forEach(n => this.classes.delete(n)), toggle: (name, on) => { if (on) this.classes.add(name); else this.classes.delete(name); } };
 		}
 		createDiv(options = {}) { return this.createEl('div', options); }
 		createSpan(options = {}) { return this.createEl('span', options); }
-		createEl(tag, options = {}) { const el = new Element(); el.tag = tag; el.text = options.text || ''; for (const c of (options.cls || '').split(' ')) if (c) el.classes.add(c); this.children.push(el); return el; }
+		createEl(tag, options = {}) { const el = new Element(); el.tag = tag; if (tag === 'video') el.videoWidth = 0; el.text = options.text || ''; for (const c of (options.cls || '').split(' ')) if (c) el.classes.add(c); el.remove = () => { this.children = this.children.filter(child => child !== el); }; this.children.push(el); return el; }
+		click() { this.events.click?.(); this.onclick?.(); }
+		appendChild(el) { el.remove = () => { this.children = this.children.filter(child => child !== el); }; this.children.push(el); return el; }
+		scrollIntoView() {}
+		removeEventListener(name, cb) { if (this.events[name] === cb) delete this.events[name]; }
+		setCssProps(props) { this.setCssStyles(props); }
+		focus() { this.focused = true; }
+		setCssStyles(styles) { this.style = { ...this.style, ...styles }; }
 		setText(text) { this.text = text; }
 		setAttribute(key, value) { this.attributes[key] = value; }
+		hasAttribute(key) { return key in this.attributes; }
+		removeAttribute(key) { delete this.attributes[key]; delete this[key]; }
+		pause() { this.paused = true; }
+		load() { this.reloaded = true; }
 		addEventListener(name, callback) { this.events[name] = callback; }
 		querySelectorAll(selector) { return this.children.flatMap(el => [...(el.classes.has(selector.slice(1)) ? [el] : []), ...el.querySelectorAll(selector)]); }
 		empty() { this.children = []; }
@@ -54,11 +65,11 @@ function harness() {
 		addToggle(callback) { const input = new Text(); input.kind = 'toggle'; input.setting = this.name; callback(input); return this; }
 		addDropdown(callback) { const input = new Text(); input.kind = 'dropdown'; input.setting = this.name; input.addOption = () => input; callback(input); return this; }
 	}
-	class Component { load() { this.loaded = true; this.onload?.(); } unload() { this.unloaded = true; this.onunload?.(); } }
+	class Component { refs = []; registerEvent(ref) { this.refs.push(ref); } load() { this.loaded = true; this.onload?.(); } unload() { this.refs.splice(0).forEach(ref => ref()); this.unloaded = true; this.onunload?.(); } }
 	class ItemView extends Component { constructor(leaf) { super(); this.leaf = leaf; this.app = leaf.app; this.contentEl = new Element(); } }
 	class Modal { constructor(app) { this.app = app; this.contentEl = new Element(); this.modalEl = new Element(); } setTitle() {} open() { if (!this.opened) { this.opened = true; this.closed = false; this.onOpen?.(); } } close() { this.opened = false; this.closed = true; this.onClose?.(); } }
 	class TFolder { constructor(path) { this.path = path; this.children = []; } }
-	class TFile { constructor(path, content) { this.path = path; this.name = path.split('/').pop(); this.extension = this.name.split('.').pop(); this.content = content; this.stat = { mtime: 1, size: content?.byteLength ?? 0 }; } }
+	class TFile { constructor(path, content) { this.path = path; this.name = path.split('/').pop(); this.extension = this.name.split('.').pop(); this.content = content; this.stat = { ctime: 1, mtime: 1, size: content?.byteLength ?? 0 }; } }
 	const files = new Map([['/', new TFolder('/')]]);
 	const operations = [];
 	const vault = {
@@ -83,18 +94,31 @@ function harness() {
 		if (app.failTrash) throw Error('trash failed');
 		if (file instanceof TFolder && file.children.length) throw Error('not empty');
 		files.delete(file.path); file.parent.children = file.parent.children.filter(f => f !== file);
-	} }, metadataCache: { getFileCache: file => ({ frontmatter: frontmatter(file.content) }) }, workspace: { getLeaf: () => ({ openFile: async file => { operations.push(['open', file.path]); if (app.failOpen) throw Error('open failed'); } }) } };
+	} }, metadataCache: { getFileCache: file => ({ frontmatter: frontmatter(file.content) }) }, workspace: { getLeavesOfType: () => [], getLeaf: () => ({ openFile: async file => { operations.push(['open', file.path]); if (app.failOpen) throw Error('open failed'); } }) } };
 	let request = async () => { throw Error('unexpected network'); };
 	const clipboard = { readText: async () => '', writeText: async text => { operations.push(['clipboard', text]); } };
 	class BasePlugin { constructor() { this.app = app; } async loadData() { return this.savedData; } async saveData(value) { if (this.failSettings) throw Error('settings failed'); this.savedData = value; } }
-	const mock = { Plugin: BasePlugin, PluginSettingTab: class { constructor(app, plugin) { this.app = app; this.plugin = plugin; this.containerEl = new Element(); } }, Modal, Component, ItemView, Platform: { isDesktopApp: true }, MarkdownRenderer: { render: async (app, markdown, target, path, owner) => { renderCalls.push({ markdown, path, owner }); if (app.renderHook) await app.renderHook(markdown); target.createEl('div', { text: markdown }); } }, Setting, TextComponent: Text, TextAreaComponent: Text, DropdownComponent: Dropdown, ButtonComponent: Button, TFolder, TFile,
+	const mock = { Plugin: BasePlugin, PluginSettingTab: class { constructor(app, plugin) { this.app = app; this.plugin = plugin; this.containerEl = new Element(); } }, Modal, Component, ItemView, Platform: { isDesktopApp: true }, MarkdownRenderer: { render: async (app, markdown, target, path, owner) => { renderCalls.push({ markdown, path, owner }); if (app.renderHook) await app.renderHook(markdown); target.createEl('div', { text: markdown }); } }, Setting, SearchComponent: Text, TextComponent: Text, TextAreaComponent: Text, DropdownComponent: Dropdown, ButtonComponent: Button, TFolder, TFile,
 		Notice: class { constructor(message) { notices.push(message); } }, addIcon() {}, normalizePath: path => path.replace(/\\/g, '/').replace(/\/+/g, '/'),
 		parseYaml: value => yaml.load(value), stringifyYaml: value => yaml.dump(value, { lineWidth: -1 }), requestUrl: options => request(options),
 	};
 	const module = { exports: {} };
 	const timers = { setTimeout, clearTimeout };
-	vm.runInNewContext(bundle, { module, exports: module.exports, require: name => { if (name === 'obsidian') return mock; throw Error(name); }, activeDocument: { addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [] }, URL, Date, AbortController, TextEncoder, window: timers, createDiv: () => new Element(), console, navigator: { clipboard } });
-	return { ...module.exports, app, vault, files, operations, notices, widgets, clipboard, TFile, TFolder, Element, mock, renderCalls, timers, insert, frontmatter, setRequest: fn => { request = fn; } };
+	const observers = new Set(), intersections = new Set();
+	class IntersectionObserver {
+		constructor(callback, options) { this.callback = callback; this.options = options; }
+		observe(el) { this.el = el; intersections.add(this); }
+		disconnect() { intersections.delete(this); }
+		fire(isIntersecting = true) { this.callback([{ target:this.el, isIntersecting }]); }
+	}
+	class ResizeObserver {
+		constructor(callback) { this.callback = callback; }
+		observe(el) { this.el = el; observers.add(this); }
+		unobserve() {}
+		disconnect() { observers.delete(this); }
+	}
+	vm.runInNewContext(bundle, { module, exports: module.exports, require: name => { if (name === 'obsidian') return mock; throw Error(name); }, activeDocument: { addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [] }, URL, Date, ResizeObserver, IntersectionObserver, AbortController, TextEncoder, window: timers, createDiv: () => new Element(), console, navigator: { clipboard } });
+	return { ...module.exports, app, vault, files, operations, notices, widgets, clipboard, TFile, TFolder, Element, mock, renderCalls, timers, observers, intersections, insert, frontmatter, setRequest: fn => { request = fn; } };
 }
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 function post(overrides = {}) { return { id: '123456789', url: 'https://x.com/alice/status/123456789', authorName: 'Alice', authorScreenName: 'alice', authorUrl: 'https://x.com/alice', text: 'A post about #tools', media: [], ...overrides }; }

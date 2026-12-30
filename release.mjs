@@ -22,6 +22,7 @@ const files = [
   "LICENSE",
   "README.md",
   "README.ja.md",
+  "CHANGELOG.md",
   "assets/clip_post_dialog.png"
 ];
 

@@ -117,12 +117,15 @@ test('load and re-enable register the same commands and release the icon on unlo
 	Object.assign(h.app.workspace, { iterateAllLeaves() {}, on() {} });
 	Object.assign(plugin, {
 		register: fn => disposers.push(fn), addCommand: command => commands.push(command.id),
-		registerEvent() {}, registerMarkdownPostProcessor() {}, registerView() {}, addRibbonIcon() {}, addSettingTab() {},
+		registerEvent() {}, registerMarkdownPostProcessor() {}, registerView() {}, addSettingTab() {},
+		addRibbonIcon(id) { assert(icons.has(id)); },
 	});
 	for (let i = 0; i < 2; i++) {
 		await plugin.onload();
-		assert.deepEqual(commands.splice(0), ['clip-post', 'edit-note-template']);
+		assert.deepEqual(commands.splice(0), ['clip-post', 'open-gallery', 'edit-note-template']);
 		assert(icons.has(h.X_ICON_ID));
+		assert(icons.has(h.GALLERY_ICON_ID));
+		assert.equal(icons.size, 2);
 		assert.equal(plugin.lifecycle.signal.aborted, false);
 		plugin.onunload();
 		for (const dispose of disposers.splice(0)) dispose();

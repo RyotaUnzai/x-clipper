@@ -1,9 +1,10 @@
 import { Plugin, Notice, TFile, TFolder, Platform, addIcon, requestUrl, removeIcon } from "obsidian";
 import type { WorkspaceLeaf } from "obsidian";
-import { X_ICON_ID, X_ICON_SVG, normalizeSettings, normalizeFolder, normalizeTags, parseManualTags, extractTags, isValidTag, stripControlCharacters } from "./constants";
+import { GALLERY_ICON_ID, GALLERY_ICON_SVG, X_ICON_ID, X_ICON_SVG, normalizeSettings, normalizeFolder, normalizeTags, parseManualTags, extractTags, isValidTag, stripControlCharacters } from "./constants";
 import type { XClipperSettings } from "./constants";
 import { XClipperSettingTab } from "./settings-tab";
 import { ClipPostModal } from "./modal";
+import { GALLERY_VIEW, GalleryView } from "./gallery-view";
 import { parsePostUrl, fetchPostData } from "./post-source";
 import { downloadMedia } from "./media";
 import { compileTemplates, renderNote, previewData } from "./note-template";
@@ -26,6 +27,7 @@ export default class XClipperPlugin extends Plugin {
 	private readonly inProgress = new Set<string>();
 	private readonly pendingFolders: CreatedFolder[] = [];
 	private templateModal?: TemplateEditorModal;
+	private openingGallery = false;
 	private lifecycle = new AbortController();
 	private readonly clipModals = new Set<ClipPostModal>();
 	private openingEditor = false;
@@ -37,12 +39,42 @@ export default class XClipperPlugin extends Plugin {
 		if (signal.aborted) return;
 		registerMediaSizing(this);
 		this.registerView(TEMPLATE_EDITOR_VIEW, (leaf) => new TemplateEditorView(leaf, this));
+		addIcon(GALLERY_ICON_ID, GALLERY_ICON_SVG);
+		this.register(() => removeIcon(GALLERY_ICON_ID));
+		this.registerView(GALLERY_VIEW, leaf => new GalleryView(leaf, this.settings.postsFolder, signal, this.settings));
 		addIcon(X_ICON_ID, X_ICON_SVG);
 		this.register(() => removeIcon(X_ICON_ID));
 		this.addRibbonIcon(X_ICON_ID, "Clip post", () => this.openClipPostModal());
+		const openGallery = (): void => { void this.openGallery(); };
+		this.addRibbonIcon(GALLERY_ICON_ID, "Open gallery", openGallery);
 		this.addCommand({ id: "clip-post", name: "Clip post", callback: () => this.openClipPostModal() });
+		this.addCommand({ id: "open-gallery", name: "Open gallery", callback: openGallery });
 		this.addCommand({ id: "edit-note-template", name: "Edit note template", callback: () => { void this.openTemplateEditor(); } });
 		this.addSettingTab(new XClipperSettingTab(this.app, this));
+	}
+
+	private async openGallery(): Promise<void> {
+		const { signal } = this.lifecycle;
+		if (this.openingGallery || signal.aborted) return;
+		this.openingGallery = true;
+		try {
+			const workspace = this.app.workspace;
+			const existing = workspace.getLeavesOfType(GALLERY_VIEW)[0];
+			const leaf = existing ?? workspace.getLeaf("tab");
+			if (!existing) await leaf.setViewState({ type: GALLERY_VIEW, active: true });
+			if (!signal.aborted) await workspace.revealLeaf(leaf);
+		} catch {
+			if (!signal.aborted) new Notice("Could not open the gallery.");
+		} finally { this.openingGallery = false; }
+	}
+
+	updateGallerySettings(): void {
+		for (const leaf of this.app.workspace.getLeavesOfType(GALLERY_VIEW)) {
+			if (leaf.view instanceof GalleryView) {
+				leaf.view.setFolder(this.settings.postsFolder);
+				leaf.view.updateOptions();
+			}
+		}
 	}
 
 	async openTemplateEditor(): Promise<void> {
